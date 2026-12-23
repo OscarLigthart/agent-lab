@@ -1,0 +1,104 @@
+/* Theme: every colour is a light-dark() token, so the theme is just `color-scheme`.
+   html[data-theme] is set before first paint (index.html) and by the profile menu (main.ts). */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #1e1f22);
+  --fg: light-dark(#1f2328, #e3e5e8);
+  --muted: light-dark(#6b7280, #9aa0a6);
+  --line: light-dark(#e4e6ea, #303237);
+  --sidebar: light-dark(#f3f4f6, #17181b);
+  --sidebar-hover: light-dark(#e8eaee, #232428);
+  --sidebar-active: light-dark(#dfe2e7, #2b2d32);
+  --surface: light-dark(#f6f7f9, #26282c); /* bubbles, tool card headers */
+  --raised: light-dark(#ffffff, #2a2c31); /* menus */
+  --accent: light-dark(#3b6fe0, #7a9ef5);
+  --on-accent: light-dark(#ffffff, #10131a);
+  --ok: light-dark(#1f7a4a, #4cc38a);
+  --fail: light-dark(#c0392b, #f07167);
+  --shadow: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.5));
+
+  --bar: 52px; /* top bar height, shared by brand and title so the line is continuous */
+  --content: 760px;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* The page itself never scrolls (or bounces); only the thread list, chat log and profile do. */
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { margin: 0; display: grid; grid-template-columns: 260px 1fr; grid-template-rows: minmax(0, 1fr); background: var(--bg); color: var(--fg); }
+#threads, #log, #profile, .tool pre { overscroll-behavior: contain; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+/* Sidebar: shaded, no divider line */
+aside { background: var(--sidebar); display: flex; flex-direction: column; min-height: 0; }
+.brand { height: var(--bar); flex: none; display: flex; align-items: center; padding: 0 20px; border-bottom: 1px solid var(--line); font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+#new { margin: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+#new:hover { border-color: var(--muted); }
+#threads { flex: 1; list-style: none; margin: 0; padding: 0 8px; overflow-y: auto; }
+#threads li { padding: 8px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#threads li:hover { background: var(--sidebar-hover); }
+#threads li.active { background: var(--sidebar-active); }
+.profile-button { display: flex; align-items: center; gap: 10px; margin: 8px; padding: 8px 10px; border-radius: 8px; text-align: left; }
+.profile-button:hover, .profile-button.active { background: var(--sidebar-hover); }
+.avatar { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 13px; flex: none; }
+.avatar.large { width: 72px; height: 72px; font-size: 30px; }
+
+/* Profile menu: a native popover, pinned above the profile button (always bottom-left) */
+.menu { position: fixed; inset: auto auto 60px 8px; margin: 0; width: 244px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--fg); box-shadow: 0 8px 24px var(--shadow); }
+.menu > button { display: block; width: 100%; padding: 8px 10px; border-radius: 6px; text-align: left; }
+.menu > button:hover { background: var(--surface); }
+.menu-label { padding: 10px 10px 4px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin-top: 4px; }
+.theme-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; }
+.theme-options button { padding: 6px 0; border-radius: 6px; border: 1px solid var(--line); font-size: 13px; }
+.theme-options button:hover { background: var(--surface); }
+.theme-options button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+/* Main: title bar + one view */
+main { display: flex; flex-direction: column; min-height: 0; }
+.topbar { height: var(--bar); flex: none; display: flex; align-items: center; padding: 0 20px; border-bottom: 1px solid var(--line); }
+#title { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#log { flex: 1; overflow-y: auto; padding: 24px max(24px, calc((100% - var(--content)) / 2)); display: flex; flex-direction: column; gap: 12px; }
+#log > * { flex-shrink: 0; } /* the log scrolls; its items must never squash */
+.greeting { display: none; }
+
+/* No thread selected: composer centered with a greeting */
+#chat.empty { justify-content: center; }
+#chat.empty #log { display: none; }
+#chat.empty .greeting { display: block; margin: 0 0 16px; text-align: center; font-size: 26px; font-weight: 600; }
+#chat.empty #composer { padding-bottom: 15vh; }
+
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; max-width: 80%; background: var(--surface); border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
+.msg.error { color: var(--fail); }
+
+.tool { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tool summary { display: flex; justify-content: space-between; padding: 6px 12px; background: var(--surface); cursor: pointer; font-family: ui-monospace, monospace; font-size: 13px; }
+.tool pre { margin: 0; padding: 8px 12px; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow-y: auto; }
+.tool .code { border-bottom: 1px solid var(--line); }
+.tool pre.stderr, .tool pre.error { color: var(--fail); }
+.tool .label { padding: 4px 12px 0; font-size: 12px; color: var(--muted); }
+.badge { font-size: 12px; }
+.badge.running { color: var(--muted); }
+.badge.ok { color: var(--ok); }
+.badge.fail { color: var(--fail); }
+
+#composer { padding: 12px max(24px, calc((100% - var(--content)) / 2)) 24px; }
+#composer[inert] { opacity: 0.6; }
+#input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; resize: none; background: var(--bg); color: var(--fg); }
+#input::placeholder { color: var(--muted); }
+#input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* Profile page */
+#profile { flex: 1; overflow-y: auto; padding: 48px 24px; }
+.profile-card { max-width: 420px; margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.profile-card h2 { margin: 8px 0 16px; font-size: 22px; }
+.profile-card dl { width: 100%; margin: 0; border: 1px solid var(--line); border-radius: 10px; display: grid; grid-template-columns: auto 1fr; }
+.profile-card dt, .profile-card dd { margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); }
+.profile-card dt:first-of-type, .profile-card dd:first-of-type { border-top: 0; }
+.profile-card dt { color: var(--muted); }
+.profile-card dd { text-align: right; }
