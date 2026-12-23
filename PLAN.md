@@ -26,6 +26,7 @@ and each conversation's code runs in its own Firecracker microVM.
 | 3. Execution environment | M4 | A Firecracker VM you boot by hand that runs Python over vsock |
 | 4. Integration | M5 | Each conversation gets its own VM, driven from the browser |
 | 5. Optimization + hardening | M6, M7 | Snapshots, idle suspension, jailer, streamed output |
+| 6. Users | M8 | Login, sessions and per-user threads, replacing the dev profile |
 
 ## Changes from the original proposal
 
@@ -45,7 +46,7 @@ and each conversation's code runs in its own Firecracker microVM.
 agent-lab/
 ├── PLAN.md
 ├── README.md
-├── docs/                     # ARCHITECTURE.md, DATA_MODEL.md: what's built, kept current
+├── docs/                     # ARCHITECTURE.md, DATA_MODEL.md, API.md: what's built, kept current
 ├── pyproject.toml, uv.lock   # deps (uv); dev group: pytest
 ├── Dockerfile                # web (vite build) → app (python + dist); M4 adds rootfs stages
 ├── docker-compose.yml        # api (+ /dev/kvm from M5); `--profile dev` adds the Vite dev server;
@@ -118,6 +119,8 @@ in `content`. The UI and the LLM read the same row.
 | DELETE | `/api/threads/{id}` | Delete the thread and destroy its sandbox |
 | POST | `/api/threads/{id}/messages` | Send `{content, model?}`. The response is `text/event-stream` for the whole agent run. |
 | GET | `/api/models` | Models available right now, across providers (M3) |
+| GET | `/api/me` | The current user. A fixed dev profile until M8. |
+| POST | `/api/auth/login`, `/api/auth/logout` | Session login and logout (M8) |
 | GET | `/api/threads/{id}/sandbox` | Sandbox status |
 | DELETE | `/api/threads/{id}/sandbox` | Destroy the sandbox |
 
@@ -413,6 +416,64 @@ in later calls from the same thread and invisible to the other thread.
 
 **Done when:** everything in M1–M6 works from the browser alone, and the VMs run jailed.
 
+### M8 — Login + users
+
+This replaces the fixed dev profile. `GET /api/me` is already the seam: the UI reads the current user
+only from that endpoint. So the frontend change is a login page, a logout button, and real data on
+the profile page.
+
+- **Auth modes**, through `AUTH_MODE`:
+  - `dev` keeps today's fixed profile, with no login, for local development.
+  - `password` requires a login.
+  - Refuse to start in `dev` mode when bound to anything other than `127.0.0.1`.
+- **Accounts:** `users(id, email UNIQUE, name, password_hash, created_at)`.
+  - Passwords are hashed with `hashlib.scrypt`, which is in the standard library, so there's no new
+    dependency. Each password gets a random salt, stored as `scrypt$n$r$p$salt$hash`.
+  - Hashes are compared with `hmac.compare_digest`.
+  - Accounts are created from the command line (`python -m app.users create --email … --name …`).
+    There's no public sign-up at first.
+- **Sessions:** `sessions(token_hash PRIMARY KEY, user_id, created_at, expires_at)`.
+  - The token is `secrets.token_urlsafe(32)`. Only its SHA-256 is stored, so a leaked database can't
+    be used to log in.
+  - It's sent as a cookie: `HttpOnly; SameSite=Lax; Path=/`, plus `Secure` when served over HTTPS.
+  - Sessions expire after 30 days by default. Expired rows are cleaned up on login.
+- **Endpoints:**
+  - `POST /api/auth/login {email, password}` sets the cookie. It returns `401` with a generic message
+    and never says which of the two was wrong.
+  - `POST /api/auth/logout` deletes the session.
+  - `GET /api/me` returns `401` when there's no valid session.
+- **One place checks auth:** a FastAPI dependency, `current_user`, that every `/api/*` route except
+  login takes. No route reads the cookie itself.
+- **Ownership:**
+  - Add `threads.user_id`. The migration assigns existing threads to the first user created.
+  - Every thread query filters by the user. Another user's thread returns `404`, not `403`, so it
+    doesn't reveal that the thread exists.
+  - Sandboxes follow their thread's owner.
+- **CSRF:** a `SameSite=Lax` cookie, JSON-only bodies and no CORS together stop cross-site form posts
+  from reaching the API. Revisit this if CORS is ever enabled.
+- **Brute force:** an in-memory counter of failures per email + IP, with a short lockout after 5 in a
+  row. *ponytail:* it's per-process, so move it to SQLite if there's ever more than one worker.
+- **UI:**
+  - The login page shows whenever `/api/me` returns `401`.
+  - The profile page shows name and email, and has "Change password" and "Log out".
+  - The `auth` value on the profile already has a place to display.
+- **Tests:**
+  - log in and out, and a wrong password;
+  - an expired session;
+  - another user's thread returns `404` on every route;
+  - `dev` mode still works without a login;
+  - only the hash of the token is stored.
+- **Later:**
+  - OIDC (Google, GitHub or company SSO) as another way to log in, using the same sessions table;
+  - per-user quotas, such as concurrent sandboxes and LLM spend.
+
+**Done when:**
+
+- With `AUTH_MODE=password`, the app opens on a login page.
+- Two users each see only their own threads and sandboxes.
+- Logging out ends the session on the server.
+- `AUTH_MODE=dev` behaves exactly as before.
+
 ---
 
 ## Security baseline (from M4 on)
@@ -424,8 +485,8 @@ in later calls from the same thread and invisible to the other thread.
 - vCPU and memory are capped via `machine-config` from M5. The jailer adds cgroups in M7.
 - The local LLM server (from M3) isn't published outside the Compose network. Guests have no
   network, so they can't reach it either.
-- The control plane binds to `127.0.0.1`. There's no auth, so it's not for shared hosts until auth
-  exists.
+- The control plane binds to `127.0.0.1`. There's no auth until M8, so it's not for shared hosts
+  before then. Bring M7's jailer and M8's login forward if anyone else needs access sooner.
 
 ## Dev environment
 
@@ -452,5 +513,5 @@ in later calls from the same thread and invisible to the other thread.
 - LLM APIs that aren't OpenAI-compatible, such as Anthropic's or Gemini's native APIs. Each would be a
   second `llm` adapter, since the agent loop already takes the LLM as a parameter.
 - Smarter context management: summarizing old turns instead of dropping them, and real tokenizers.
-- More tools, more languages, file upload/download, multiple agents, auth/users, guest networking,
+- More tools, more languages, file upload/download, multiple agents, guest networking,
   distributed hosts.

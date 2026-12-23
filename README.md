@@ -1,7 +1,8 @@
 # agent-lab
 
 Chat with an LLM that can run Python in a sandbox. See [PLAN.md](PLAN.md) for the roadmap,
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DATA_MODEL.md](docs/DATA_MODEL.md) for how it works.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATA_MODEL.md](docs/DATA_MODEL.md) and [docs/API.md](docs/API.md)
+for how it works.
 
 **Status:** phase 1 (M1–M2). Code runs through the *local* backend: a plain subprocess with no
 isolation. Run it in Docker, or only on a machine you don't mind the LLM touching.

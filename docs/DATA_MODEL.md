@@ -142,7 +142,7 @@ row is shown as `{"error": "interrupted"}`, so the user and the model see the sa
 | Step | Effect |
 |---|---|
 | Create (`POST /api/threads`, or the first send in the UI) | Inserts a row with `title = NULL` and both timestamps set to now |
-| First message | `title` becomes the first 60 characters of the message |
+| First message | `title` becomes the first line of the message, cut to 60 characters with `…` |
 | Each message | Inserts a `messages` row and sets `threads.updated_at`, which orders the thread list |
 | Delete (`DELETE /api/threads/{id}`) | `sandbox.destroy()` removes the working directory, then the row is deleted. Messages cascade. Refused with `409` during a run. |
 

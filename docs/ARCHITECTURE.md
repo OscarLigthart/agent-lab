@@ -33,20 +33,20 @@ The system has three boundaries, and each side knows only the interface, never t
   sandbox backend.
 - Holds the process-wide state: the `sandbox` instance and `running`, the set of thread ids with an
   agent run in flight.
-- Validates input. `NewMessage.content` must be 1–100,000 characters. An unknown thread returns `404`.
-- `POST /api/threads/{id}/messages` sets the thread title from the first message, adds the thread to
-  `running` (or returns `409` if it's already there), and returns a `StreamingResponse` that wraps
-  `agent.run()`. Each `(event, data)` tuple becomes one SSE frame. An unhandled exception becomes a
-  final `error` event, and the thread always leaves `running` in a `finally`.
+- Validates input. Message `content` is stripped, then must be 1–100,000 characters. An unknown
+  thread returns `404`.
+- `POST /api/threads/{id}/messages`:
+  - sets the thread title from the first line of the first message;
+  - adds the thread to `running`, or returns `409` if it's already there;
+  - returns a `StreamingResponse` that wraps `agent.run()`, with each `(event, data)` tuple becoming
+    one SSE frame.
+  - An unhandled exception becomes a final `error` event. The thread always leaves `running` in a
+    `finally`.
+- `GET /api/me` returns a fixed `DEV_USER`. This is the seam the login module (M8) replaces.
 - Serves `frontend/dist` at `/` when it exists, so production needs only one process.
 
-| Method | Path | Result |
-|---|---|---|
-| POST | `/api/threads` | `201` + thread |
-| GET | `/api/threads` | threads, most recently active first |
-| GET | `/api/threads/{id}` | thread + `messages` |
-| DELETE | `/api/threads/{id}` | `204`. Destroys the sandbox, then deletes the thread. `409` if a run is in flight. |
-| POST | `/api/threads/{id}/messages` | `text/event-stream` for the whole run |
+Routes, request and response bodies, status codes and the SSE event stream are all documented in
+**[API.md](API.md)**.
 
 ### `app/agent.py`: agent loop
 
@@ -131,39 +131,72 @@ Strict TypeScript bundled by Vite, with no framework and no runtime dependencies
 
 | File | Role |
 |---|---|
-| `src/events.ts` | Types for `Thread`, `Message`, `ToolResult` and `AgentEvent`, a discriminated union on `event`. Mirrors the backend by hand. |
+| `src/events.ts` | Types for `Thread`, `User`, `Message`, `ToolResult` and `AgentEvent`, a discriminated union on `event`. Mirrors the backend by hand. |
 | `src/api.ts` | `request<T>()` for REST. `sendMessage()` POSTs, then parses the SSE stream from `fetch` + `ReadableStream` into typed events. `EventSource` can't POST. |
-| `src/main.ts` | DOM rendering and state (see below). |
-| `src/style.css` | Light and dark themes via `color-scheme` and system colors. |
+| `src/main.ts` | Routing, rendering and state (see below). |
+| `src/style.css` | Layout, and theme variables defined with `light-dark()` (see Theming below). |
 
-How `main.ts` works:
+**Layout** (`index.html`):
 
-- It renders stored messages and live events into the same elements.
+- **Sidebar:** the "Agent Lab" brand, a "New conversation" button, the thread list, and the profile
+  button pinned at the bottom. It's set apart by a background shade (`--sidebar`), not a divider line.
+- **Main area:** a title bar showing the thread title (left-aligned), "New conversation" or "Profile",
+  then one view, either `#chat` or `#profile`.
+- **Top line:** the brand and the title bar share one height (`--bar`) and each has a bottom border,
+  so a single horizontal line runs across the full width.
+
+**Profile menu.** The profile button opens a native popover (`popovertarget="profile-menu"`), which
+gives you closing on an outside click and on Esc for free. It has two parts:
+
+- "Profile" goes to `#profile`.
+- A theme switch: System, Light or Dark.
+
+**Theming:**
+
+- Every colour in `style.css` is a CSS variable defined with `light-dark(<light>, <dark>)`. There are
+  no hard-coded colours anywhere else.
+- `html[data-theme]` maps the choice onto `color-scheme`. `system` follows the OS (`light dark`), while
+  `light` and `dark` force one.
+- The choice is saved in `localStorage.theme`.
+- An inline script in `<head>` applies it before the first paint, so dark mode never flashes white.
+- **To add a colour,** add a `light-dark()` variable to `:root` and use `var(--name)`.
+
+**Routing.** `location.hash` is the only navigation state. `hashchange` calls `show()`, so the back
+and forward buttons work.
+
+| Hash | View |
+|---|---|
+| empty | New conversation. `#chat` gets the `empty` class, which hides the log and centers the composer under a greeting. |
+| `<thread id>` | Load the thread with `GET /api/threads/{id}` and render it. An unknown id falls back to empty. |
+| `profile` | Profile page, built from `GET /api/me` (loaded once at startup) and the thread count |
+
+**Chat rendering:**
+
+- Stored messages and live events render into the same elements.
   - **Message bubbles:** live `message.delta` text appends to the current assistant bubble, and
     `tool.started` ends that bubble.
   - **Tool cards:** a card is keyed by `call_id`, so a `tool.completed` event or a stored `tool`
     message fills in the card its call created.
-- The current thread is kept in `location.hash`, so a reload reopens it.
+  - A stored call with no result renders as interrupted.
 - A thread is created lazily on the first send.
-- The composer is `inert` while a run is in flight.
+  - Its id is written with `history.replaceState`, which fires no `hashchange`, so the live view isn't
+    redrawn.
+  - The thread list (and so the title) refreshes as soon as the first event arrives, because the
+    server has set the title by then.
+- **Navigating during a run:**
+  - `show()` bumps a `generation` counter. A stream from an older generation keeps reading, so the run
+    finishes on the server, but stops drawing.
+  - If you come back to that thread before it ends, it's redrawn from storage when the stream closes.
+- The composer is `inert` while any run is in flight.
 
 In development, Vite serves the UI and forwards `/api` to `API_URL` (default
 `http://127.0.0.1:8000`). In production, FastAPI serves the built `frontend/dist`.
 
 ## Streaming protocol
 
-One SSE frame per event: `event: <name>\ndata: <json>\n\n`. The response sets `Cache-Control: no-cache`
-and `X-Accel-Buffering: no` so proxies don't buffer it.
-
-| Event | Data | When |
-|---|---|---|
-| `message.delta` | `{text}` | Each chunk of assistant text |
-| `tool.started` | `{call_id, code}` | Before execution. For an invalid call, `code` is the raw argument string. |
-| `tool.completed` | `{call_id, ...result}` | After execution. `result` is the sandbox result or `{error}`. |
-| `message.completed` | `{}` | The LLM gave a final answer |
-| `error` | `{message}` | Iteration limit reached, or an unhandled exception (for example a missing API key) |
-
-A run ends with exactly one `message.completed` or `error`.
+Every run is streamed as SSE. There are five event types, and each run ends with exactly one
+`message.completed` or `error`. The full event reference is in
+[API.md](API.md#event-stream).
 
 ## Concurrency
 
@@ -225,7 +258,8 @@ covers:
 - timeout and output cap;
 - the environment being stripped of secrets;
 - history repair;
-- a full HTTP/SSE round trip through `TestClient`.
+- a full HTTP/SSE round trip through `TestClient`, including `/api/me`, whitespace validation and
+  title truncation.
 
 Type checking for the frontend is `npm run build`, which runs `tsc` first.
 
@@ -242,3 +276,5 @@ Type checking for the frontend is `npm run build`, which runs `tsc` first.
 - **M5:** `sandbox/firecracker.py` as a second backend. `SANDBOX_BACKEND=firecracker` switches to it,
   and the agent loop doesn't change. Adds the sandbox status routes and `/dev/kvm` in Compose.
 - **M6:** a `sandboxes` table and startup reconciliation (see [DATA_MODEL.md](DATA_MODEL.md#planned)).
+- **M8:** login. A `current_user` dependency on every route, `users` and `sessions` tables, a login
+  page, and the dev profile becoming `AUTH_MODE=dev`.

@@ -3,18 +3,38 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>agent-lab</title>
+    <title>Agent Lab</title>
+    <!-- Apply the saved theme before first paint, so dark mode doesn't flash white. -->
+    <script>document.documentElement.dataset.theme = localStorage.getItem("theme") || "system";</script>
   </head>
   <body>
     <aside>
+      <div class="brand">Agent Lab</div>
       <button id="new" type="button">+ New conversation</button>
       <ul id="threads" aria-label="Conversations"></ul>
+      <button id="profile-button" class="profile-button" type="button" popovertarget="profile-menu" aria-label="Profile menu">
+        <span class="avatar"></span><span class="name"></span>
+      </button>
+      <div id="profile-menu" class="menu" popover>
+        <button type="button" id="open-profile">Profile</button>
+        <div class="menu-label">Theme</div>
+        <div class="theme-options" role="group" aria-label="Theme">
+          <button type="button" data-theme-option="system">System</button>
+          <button type="button" data-theme-option="light">Light</button>
+          <button type="button" data-theme-option="dark">Dark</button>
+        </div>
+      </div>
     </aside>
     <main>
-      <div id="log" aria-live="polite"></div>
-      <form id="composer">
-        <textarea id="input" rows="3" placeholder="Send a message… (Enter to send, Shift+Enter for newline)" aria-label="Message"></textarea>
-      </form>
+      <header class="topbar"><h1 id="title"></h1></header>
+      <section id="chat">
+        <div id="log" aria-live="polite"></div>
+        <h2 class="greeting">What can I run for you?</h2>
+        <form id="composer">
+          <textarea id="input" rows="3" placeholder="Send a message… (Enter to send, Shift+Enter for newline)" aria-label="Message"></textarea>
+        </form>
+      </section>
+      <section id="profile" hidden></section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

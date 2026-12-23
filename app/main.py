@@ -5,11 +5,12 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from app import agent, db
 from app.sandbox import Sandbox, get_sandbox
@@ -36,7 +37,7 @@ app = FastAPI(lifespan=lifespan)
 
 
 class NewMessage(BaseModel):
-    content: str = Field(min_length=1, max_length=100_000)
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100_000)]
 
 
 def _thread_or_404(thread_id: str) -> dict:
@@ -44,6 +45,15 @@ def _thread_or_404(thread_id: str) -> dict:
     if not thread:
         raise HTTPException(404, "thread not found")
     return thread
+
+
+DEV_USER = {"id": "dev", "name": "Developer", "auth": "dev"}
+
+
+@app.get("/api/me")
+def me():
+    # ponytail: fixed dev profile, no auth. The login module (PLAN.md M8) replaces this.
+    return DEV_USER
 
 
 @app.post("/api/threads", status_code=201)
@@ -76,7 +86,8 @@ async def send_message(thread_id: str, body: NewMessage):
     if thread_id in running:
         raise HTTPException(409, "agent is already running for this thread")
     if thread["title"] is None:
-        db.set_title(thread_id, body.content[:60])
+        first_line = body.content.splitlines()[0]
+        db.set_title(thread_id, first_line if len(first_line) <= 60 else first_line[:59].rstrip() + "…")
     running.add(thread_id)
 
     async def stream():

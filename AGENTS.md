@@ -8,8 +8,9 @@ Firecracker microVMs later.
 | File | Answers |
 |---|---|
 | `PLAN.md` | What to build next. Milestones have **Done when** criteria. **Status is the phases table** (✅ = done). |
-| `docs/ARCHITECTURE.md` | How the code that's already built works: modules, flows, SSE events, config |
+| `docs/ARCHITECTURE.md` | How the code that's already built works: modules, flows, frontend, config |
 | `docs/DATA_MODEL.md` | What's stored where: the schema, message JSON shapes, tool results |
+| `docs/API.md` | HTTP routes, status codes, the SSE event stream and the UI's hash routes. The live schema is at `/docs` and `/openapi.json`. |
 
 `PLAN.md` describes the future and `docs/` describes the present. Don't mix the two.
 
@@ -37,14 +38,16 @@ docker compose up --build                # full app on http://127.0.0.1:8000 (ne
 - **Messages are OpenAI-format JSON** in `messages.data`. Never add custom fields to them, because the
   API rejects unknown fields. Metadata goes in its own column.
 - **Change these together:**
-  - An SSE event or payload: `app/agent.py` + `frontend/src/events.ts` + the event table in
-    `docs/ARCHITECTURE.md`.
+  - An SSE event or payload: `app/agent.py` + `frontend/src/events.ts` + `docs/API.md`.
+  - A route or a request/response body: `app/main.py` + `frontend/src/api.ts` + `docs/API.md`.
   - The schema: `app/db.py`, with an `ALTER TABLE` guarded by `PRAGMA table_info` (there's no
     migration tool), + `docs/DATA_MODEL.md`.
   - An env var: `.env.example` + the configuration table in `docs/ARCHITECTURE.md`.
 - **Tests:** add to `tests/test_agent.py`.
   - Fake the LLM by passing `llm=` to `agent.run`, or by monkeypatching `agent.openai_llm`.
   - Use an in-memory database and a temporary directory.
+- **UI colours:** only through the `light-dark()` variables in `frontend/src/style.css`, so dark mode
+  keeps working.
 - **Security:** never pass the host environment or secrets to executed code. The app binds to
   `127.0.0.1`. The local backend has no isolation, so don't treat it as a sandbox.
 

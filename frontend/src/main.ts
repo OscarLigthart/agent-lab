@@ -1,15 +1,26 @@
 import "./style.css";
-import { createThread, getThread, listThreads, sendMessage } from "./api";
-import type { Message, ToolResult } from "./events";
+import { createThread, getMe, getThread, listThreads, sendMessage } from "./api";
+import type { Message, Thread, ToolResult, User } from "./events";
 
+// Routes (location.hash): "" = new conversation, "#<thread id>" = thread, "#profile" = profile page.
+
+const NEW_TITLE = "New conversation";
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const threadList = $<HTMLUListElement>("#threads");
+const title = $<HTMLHeadingElement>("#title");
+const chat = $<HTMLElement>("#chat");
+const profile = $<HTMLElement>("#profile");
+const profileButton = $<HTMLButtonElement>("#profile-button");
+const profileMenu = $<HTMLDivElement>("#profile-menu");
 const log = $<HTMLDivElement>("#log");
 const form = $<HTMLFormElement>("#composer");
 const input = $<HTMLTextAreaElement>("#input");
 
-let currentId: string | null = location.hash.slice(1) || null;
+let currentId: string | null = null;
+let threads: Thread[] = [];
+let me: User | null = null;
 let cards = new Map<string, HTMLElement>();
+let generation = 0; // bumped on every navigation; a stream from an older one stops drawing
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -75,24 +86,60 @@ function render(messages: Message[]): void {
   }
 }
 
-async function refreshThreads(): Promise<void> {
-  const threads = await listThreads();
+function renderThreadList(): void {
   threadList.replaceChildren(
     ...threads.map((t) => {
-      const li = el("li", t.id === currentId ? "active" : "", t.title ?? "New conversation");
-      li.onclick = () => open(t.id);
+      const li = el("li", t.id === currentId ? "active" : "", t.title ?? NEW_TITLE);
+      li.onclick = () => (location.hash = t.id);
       return li;
     }),
   );
 }
 
-async function open(id: string | null): Promise<void> {
-  currentId = id;
-  history.replaceState(null, "", id ? `#${id}` : location.pathname);
-  if (id) render((await getThread(id)).messages);
-  else log.replaceChildren();
-  await refreshThreads();
-  input.focus();
+async function refreshThreads(): Promise<void> {
+  threads = await listThreads();
+  renderThreadList();
+  if (currentId) title.textContent = threads.find((t) => t.id === currentId)?.title ?? NEW_TITLE;
+}
+
+function renderProfile(): void {
+  if (!me) return;
+  const card = el("div", "profile-card");
+  const facts = el("dl");
+  for (const [term, value] of [
+    ["User ID", me.id],
+    ["Authentication", me.auth === "dev" ? "Development profile, no login" : me.auth],
+    ["Conversations", String(threads.length)],
+  ]) {
+    facts.append(el("dt", "", term), el("dd", "", value));
+  }
+  card.append(el("div", "avatar large", me.name[0]), el("h2", "", me.name), facts);
+  profile.replaceChildren(card);
+}
+
+async function show(): Promise<void> {
+  generation++;
+  const route = location.hash.slice(1);
+  const onProfile = route === "profile";
+  chat.hidden = onProfile;
+  profile.hidden = !onProfile;
+  profileButton.classList.toggle("active", onProfile);
+  currentId = onProfile ? null : route || null;
+
+  if (onProfile) {
+    title.textContent = "Profile";
+    renderProfile();
+  } else if (currentId) {
+    const thread = await getThread(currentId);
+    title.textContent = thread.title ?? NEW_TITLE;
+    render(thread.messages);
+  } else {
+    title.textContent = NEW_TITLE;
+    log.replaceChildren();
+  }
+  chat.classList.toggle("empty", !onProfile && !currentId);
+  renderThreadList();
+  if (!onProfile) input.focus();
 }
 
 async function submit(): Promise<void> {
@@ -100,12 +147,24 @@ async function submit(): Promise<void> {
   if (!text || form.inert) return;
   form.inert = true;
   input.value = "";
+  const gen = generation;
+  const drawing = () => gen === generation;
+  let threadId = currentId;
   try {
-    if (!currentId) currentId = (await createThread()).id;
-    history.replaceState(null, "", `#${currentId}`);
+    if (!threadId) {
+      threadId = currentId = (await createThread()).id;
+      history.replaceState(null, "", `#${threadId}`); // no hashchange: keep the current view
+    }
+    chat.classList.remove("empty");
     bubble("user", text);
     let reply: HTMLElement | null = null;
-    for await (const ev of sendMessage(currentId, text)) {
+    let first = true;
+    for await (const ev of sendMessage(threadId, text)) {
+      if (first) {
+        first = false;
+        void refreshThreads(); // the server has set the title by now
+      }
+      if (!drawing()) continue; // navigated away; keep consuming so the run finishes
       switch (ev.event) {
         case "message.delta":
           reply ??= bubble("assistant");
@@ -125,11 +184,13 @@ async function submit(): Promise<void> {
       }
     }
   } catch (e) {
-    bubble("error", String(e));
+    if (drawing()) bubble("error", String(e));
   } finally {
     form.inert = false;
-    input.focus();
     await refreshThreads();
+    // Came back to this thread mid-run: the live view is partial, so redraw from storage.
+    if (!drawing() && currentId === threadId && threadId) render((await getThread(threadId)).messages);
+    if (!chat.hidden) input.focus();
   }
 }
 
@@ -143,6 +204,30 @@ input.onkeydown = (e) => {
     void submit();
   }
 };
-$<HTMLButtonElement>("#new").onclick = () => open(null);
+$<HTMLButtonElement>("#new").onclick = () => (location.hash = "");
 
-open(currentId).catch(() => open(null));
+// Profile menu (native popover, opened by the profile button's popovertarget).
+$<HTMLButtonElement>("#open-profile").onclick = () => {
+  profileMenu.hidePopover();
+  location.hash = "profile";
+};
+
+type Theme = "system" | "light" | "dark";
+const themeButtons = profileMenu.querySelectorAll<HTMLButtonElement>("[data-theme-option]");
+function setTheme(theme: Theme): void {
+  document.documentElement.dataset.theme = theme; // CSS maps this to color-scheme
+  localStorage.setItem("theme", theme);
+  themeButtons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeOption === theme)));
+}
+themeButtons.forEach((b) => (b.onclick = () => setTheme(b.dataset.themeOption as Theme)));
+setTheme((document.documentElement.dataset.theme as Theme) ?? "system");
+// An unknown thread id (deleted, mistyped) falls back to a new conversation.
+window.onhashchange = () => show().catch(() => (location.hash = ""));
+
+async function start(): Promise<void> {
+  [me, threads] = await Promise.all([getMe(), listThreads()]);
+  profileButton.querySelector(".avatar")!.textContent = me.name[0];
+  profileButton.querySelector(".name")!.textContent = me.name;
+  await show().catch(() => (location.hash = ""));
+}
+void start();

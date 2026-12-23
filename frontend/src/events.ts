@@ -7,6 +7,12 @@ export interface Thread {
   updated_at: string;
 }
 
+export interface User {
+  id: string;
+  name: string;
+  auth: "dev"; // M8 adds real login modes
+}
+
 export interface ToolCall {
   id: string;
   type: "function";

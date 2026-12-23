@@ -101,6 +101,7 @@ def test_http_sse_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(agent, "openai_llm", fake_llm([("c1", json.dumps({"code": "print(1)"}))], "done"))
     with TestClient(main.app) as client:
+        assert client.get("/api/me").json()["auth"] == "dev"
         tid = client.post("/api/threads").json()["id"]
         with client.stream("POST", f"/api/threads/{tid}/messages", json={"content": "run it"}) as r:
             assert r.headers["content-type"].startswith("text/event-stream")
@@ -109,5 +110,16 @@ def test_http_sse_round_trip(tmp_path, monkeypatch):
 
         thread = client.get(f"/api/threads/{tid}").json()
         assert thread["title"] == "run it" and len(thread["messages"]) == 4
+        assert client.post(f"/api/threads/{tid}/messages", json={"content": "  \n "}).status_code == 422
         assert client.delete(f"/api/threads/{tid}").status_code == 204
         assert client.get(f"/api/threads/{tid}").status_code == 404
+
+
+def test_title_is_first_line_truncated(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(agent, "openai_llm", fake_llm("ok"))
+    with TestClient(main.app) as client:
+        tid = client.post("/api/threads").json()["id"]
+        client.post(f"/api/threads/{tid}/messages", json={"content": "x" * 80 + "\nsecond line"})
+        title = client.get(f"/api/threads/{tid}").json()["title"]
+        assert title == "x" * 59 + "…"

@@ -1,4 +1,4 @@
-import type { AgentEvent, Message, Thread } from "./events";
+import type { AgentEvent, Message, Thread, User } from "./events";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -6,7 +6,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const listThreads = () => request<Thread[]>("/api/threads");
+export const getMe = () => request<User>("/api/me");
+export const listThreads =() => request<Thread[]>("/api/threads");
 export const createThread = () => request<Thread>("/api/threads", { method: "POST" });
 export const getThread = (id: string) => request<Thread & { messages: Message[] }>(`/api/threads/${id}`);
 
