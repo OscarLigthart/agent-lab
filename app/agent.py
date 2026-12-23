@@ -2,6 +2,7 @@
 
 Model-agnostic: the LLM is a parameter (see app/llm/__init__.py for the contract)."""
 
+import asyncio
 import json
 import logging
 import os
@@ -13,7 +14,8 @@ from app.sandbox import Sandbox
 
 log = logging.getLogger(__name__)
 
-MAX_ITERATIONS = int(os.environ.get("MAX_ITERATIONS", "10"))
+MAX_TURNS = int(os.environ.get("MAX_TURNS", "10"))  # model calls per message
+MAX_TOOL_CALLS = int(os.environ.get("MAX_TOOL_CALLS", "20"))  # code executions per message
 EXEC_TIMEOUT = float(os.environ.get("EXEC_TIMEOUT", "30"))
 
 SYSTEM = {
@@ -78,20 +80,29 @@ def _parse_code(call: dict) -> str:
     return code
 
 
-async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM) -> AsyncIterator[Event]:
+async def run(
+    thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM,
+    max_turns: int = MAX_TURNS, max_tool_calls: int = MAX_TOOL_CALLS,
+) -> AsyncIterator[Event]:
     db.add_message(thread_id, {"role": "user", "content": user_text})
     history = close_dangling_tool_calls(db.get_messages(thread_id))
+    calls_left = max_tool_calls
 
-    for _ in range(MAX_ITERATIONS):
+    for _ in range(max_turns):
         text, tool_calls, replay = "", [], None
-        async for chunk in llm([SYSTEM, *history], TOOLS):
-            if chunk["type"] == "text":
-                text += chunk["text"]
-                yield "message.delta", {"text": chunk["text"]}
-            elif chunk["type"] == "replay":
-                replay = chunk["replay"]
-            else:
-                tool_calls = chunk["tool_calls"]
+        try:
+            async for chunk in llm([SYSTEM, *history], TOOLS):
+                if chunk["type"] == "text":
+                    text += chunk["text"]
+                    yield "message.delta", {"text": chunk["text"]}
+                elif chunk["type"] == "replay":
+                    replay = chunk["replay"]
+                else:
+                    tool_calls = chunk["tool_calls"]
+        except asyncio.CancelledError:  # stopped (client disconnected): keep the text already shown
+            if text:
+                db.add_message(thread_id, {"role": "assistant", "content": text})
+            raise
 
         assistant = {"role": "assistant", "content": text or None}
         if tool_calls:
@@ -114,7 +125,10 @@ async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM) -> Asy
 
             if error:
                 result = {"error": error}
+            elif calls_left <= 0:  # the model sees this and can still answer with what it has
+                result = {"error": f"tool call limit reached ({max_tool_calls} per message), answer without code"}
             else:
+                calls_left -= 1
                 try:
                     result = await sandbox.execute(thread_id, code, EXEC_TIMEOUT)
                 except Exception as e:
@@ -126,4 +140,4 @@ async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM) -> Asy
             history.append(tool_msg)
             yield "tool.completed", {"call_id": call["id"], **result}
 
-    yield "error", {"message": f"stopped after {MAX_ITERATIONS} iterations without a final answer"}
+    yield "error", {"message": f"stopped after {max_turns} turns without a final answer"}

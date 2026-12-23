@@ -7,13 +7,18 @@ for how it works.
 **Status:** phase 1 (M1–M2). Code runs through the *local* backend: a plain subprocess with no
 isolation. Run it in Docker, or only on a machine you don't mind the LLM touching.
 
-## Run with Docker Compose
+## Run with make
 
 ```sh
-cp .env.example .env        # set DEFAULT_MODEL and that provider's key
-docker compose up --build   # http://127.0.0.1:8000
-docker compose --profile dev up --build   # + Vite hot reload on http://127.0.0.1:5173
+cp .env.example .env   # set DEFAULT_MODEL and that provider's key (or use local/ with Ollama)
+make all       # Ollama (native, pulls qwen3:8b) + app on :8000 + Vite hot reload on :5173
+make app       # just the app on http://127.0.0.1:8000
+make stop      # stop it all; make destroy also removes the containers and image
+make           # list every command
 ```
+
+`make` wraps Docker Compose: `docker compose up --build` is the app alone, and `--profile dev` adds
+Vite. `LOCAL_MODEL=llama3.1 make all` pulls a different model.
 
 ## Run natively
 
@@ -27,6 +32,5 @@ cd frontend && npm install && npm run dev  # UI on http://localhost:5173
 ## Test
 
 ```sh
-uv run pytest
-cd frontend && npm run build   # type-checks
+make test      # = uv run pytest && (cd frontend && npm run build)
 ```

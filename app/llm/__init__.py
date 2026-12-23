@@ -10,13 +10,44 @@ own API knows, so history written under one model replays to any other.
 """
 
 import functools
+import logging
 import os
 from collections.abc import AsyncIterator, Callable
+
+log = logging.getLogger(__name__)
 
 LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
 
 DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "openai/gpt-5-mini")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# Hosted providers list hundreds of models, most not chat models, so they're offered from an allowlist.
+ALLOWLISTS = {  # provider: (key that enables it, env var with the list, default list)
+    "openai": ("OPENAI_API_KEY", "OPENAI_MODELS", "gpt-5-mini,gpt-5"),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_MODELS", "claude-opus-5-6,claude-sonnet-5-6"),
+    "google": ("GEMINI_API_KEY", "GEMINI_MODELS", "gemini-3.6-flash"),
+}
+
+
+def local_url() -> str:
+    return os.environ.get("LOCAL_LLM_URL", "http://localhost:11434/v1")
+
+
+async def list_models() -> list[str]:
+    """Model ids usable right now: allowlists of the providers with a key, plus whatever the local
+    server has pulled. An unreachable local server is skipped."""
+    from openai import AsyncOpenAI
+
+    ids = [
+        f"{provider}/{name.strip()}"
+        for provider, (key, var, default) in ALLOWLISTS.items() if os.environ.get(key)
+        for name in os.environ.get(var, default).split(",") if name.strip()
+    ]
+    client = AsyncOpenAI(base_url=local_url(), api_key=os.environ.get("LOCAL_LLM_KEY", "local"), timeout=3, max_retries=0)
+    try:
+        ids += [f"local/{m.id}" async for m in client.models.list()]
+    except Exception as e:
+        log.info("no local models from %s: %s", local_url(), e)
+    return ids
 
 
 @functools.cache
@@ -26,12 +57,11 @@ def get_llm(model: str | None = None) -> LLM:
     from app.llm.chat_completions import chat_completions
 
     provider, _, name = (model or DEFAULT_MODEL).partition("/")
-    match provider:
+    match provider if name else None:
         case "openai":
             return chat_completions(name)
         case "local":
-            url = os.environ.get("LOCAL_LLM_URL", "http://localhost:11434/v1")
-            return chat_completions(name, base_url=url, api_key=os.environ.get("LOCAL_LLM_KEY", "local"))
+            return chat_completions(name, base_url=local_url(), api_key=os.environ.get("LOCAL_LLM_KEY", "local"))
         case "google":
             if not (key := os.environ.get("GEMINI_API_KEY")):  # else the SDK would send OPENAI_API_KEY
                 raise RuntimeError("GEMINI_API_KEY is not set")

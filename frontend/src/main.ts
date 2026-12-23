@@ -1,6 +1,6 @@
 import "./style.css";
-import { createThread, getMe, getThread, listThreads, sendMessage } from "./api";
-import type { Message, Thread, ToolResult, User } from "./events";
+import { createThread, getMe, getSettings, getThread, listModels, listThreads, saveSettings, sendMessage } from "./api";
+import type { Message, Settings, Thread, ToolResult, User } from "./events";
 
 // Routes (location.hash): "" = new conversation, "#<thread id>" = thread, "#profile" = profile page.
 
@@ -15,12 +15,15 @@ const profileMenu = $<HTMLDivElement>("#profile-menu");
 const log = $<HTMLDivElement>("#log");
 const form = $<HTMLFormElement>("#composer");
 const input = $<HTMLTextAreaElement>("#input");
+const sendButton = $<HTMLButtonElement>("#send");
 
 let currentId: string | null = null;
 let threads: Thread[] = [];
 let me: User | null = null;
 let cards = new Map<string, HTMLElement>();
 let generation = 0; // bumped on every navigation; a stream from an older one stops drawing
+let run: AbortController | null = null; // set while a run is in flight; abort() is the stop button
+let thinking: HTMLElement | null = null;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -35,7 +38,32 @@ function append(node: HTMLElement): HTMLElement {
   return node;
 }
 
-const bubble = (role: "user" | "assistant" | "error", text = "") => append(el("div", `msg ${role}`, text));
+const bubble = (role: "user" | "assistant" | "error" | "note", text = "") => append(el("div", `msg ${role}`, text));
+
+/** Animated dots at the end of the log while waiting on the model. */
+function setThinking(on: boolean): void {
+  if (on && !thinking?.isConnected) {
+    thinking = el("div", "thinking");
+    thinking.setAttribute("role", "status");
+    thinking.append(el("span", "dot"), el("span", "dot"), el("span", "dot"), el("span", "", "Thinking"));
+    append(thinking);
+  } else if (!on) {
+    thinking?.remove();
+    thinking = null;
+  }
+}
+
+/** The round button: play (send) when idle, red stop while a run is in flight. */
+function updateSend(): void {
+  sendButton.classList.toggle("stop", run !== null);
+  sendButton.ariaLabel = sendButton.title = run ? "Stop" : "Send";
+  sendButton.disabled = !run && !input.value.trim();
+}
+
+function growInput(): void {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`; // CSS max-height caps it, then it scrolls
+}
 
 function toolCard(callId: string, code: string): void {
   const card = el("details", "tool");
@@ -144,9 +172,11 @@ async function show(): Promise<void> {
 
 async function submit(): Promise<void> {
   const text = input.value.trim();
-  if (!text || form.inert) return;
-  form.inert = true;
+  if (!text || run) return;
+  const controller = (run = new AbortController());
   input.value = "";
+  growInput();
+  updateSend();
   const gen = generation;
   const drawing = () => gen === generation;
   let threadId = currentId;
@@ -157,9 +187,10 @@ async function submit(): Promise<void> {
     }
     chat.classList.remove("empty");
     bubble("user", text);
+    setThinking(true);
     let reply: HTMLElement | null = null;
     let first = true;
-    for await (const ev of sendMessage(threadId, text)) {
+    for await (const ev of sendMessage(threadId, text, controller.signal)) {
       if (first) {
         first = false;
         void refreshThreads(); // the server has set the title by now
@@ -167,26 +198,42 @@ async function submit(): Promise<void> {
       if (!drawing()) continue; // navigated away; keep consuming so the run finishes
       switch (ev.event) {
         case "message.delta":
+          setThinking(false);
           reply ??= bubble("assistant");
           reply.textContent += ev.data.text;
           log.scrollTop = log.scrollHeight;
           break;
         case "tool.started":
+          setThinking(false);
           reply = null;
           toolCard(ev.data.call_id, ev.data.code);
           break;
         case "tool.completed":
           completeTool(ev.data.call_id, ev.data);
+          setThinking(true); // the model reads the result next
+          break;
+        case "message.completed":
+          setThinking(false);
           break;
         case "error":
+          setThinking(false);
           bubble("error", ev.data.message);
           break;
       }
     }
   } catch (e) {
-    if (drawing()) bubble("error", String(e));
+    if (drawing()) {
+      setThinking(false);
+      if (!controller.signal.aborted) bubble("error", String(e));
+      else {
+        for (const [id, card] of cards) if (card.querySelector(".badge.running")) completeTool(id, { error: "stopped" });
+        bubble("note", "Stopped");
+      }
+    }
   } finally {
-    form.inert = false;
+    run = null;
+    updateSend();
+    if (drawing()) setThinking(false);
     await refreshThreads();
     // Came back to this thread mid-run: the live view is partial, so redraw from storage.
     if (!drawing() && currentId === threadId && threadId) render((await getThread(threadId)).messages);
@@ -197,6 +244,16 @@ async function submit(): Promise<void> {
 form.onsubmit = (e) => {
   e.preventDefault();
   void submit();
+};
+input.oninput = () => {
+  growInput();
+  updateSend();
+};
+// While a run is in flight the button is a stop button, not a submit.
+sendButton.onclick = (e) => {
+  if (!run) return;
+  e.preventDefault();
+  run.abort();
 };
 input.onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
@@ -221,11 +278,82 @@ function setTheme(theme: Theme): void {
 }
 themeButtons.forEach((b) => (b.onclick = () => setTheme(b.dataset.themeOption as Theme)));
 setTheme((document.documentElement.dataset.theme as Theme) ?? "system");
+// Settings menu: a popover above the composer, opened by its settings button or model chip.
+// Each change is saved on the server at once and applies from the next message.
+const settingsMenu = $<HTMLDivElement>("#settings-menu");
+const settingsForm = $<HTMLFormElement>("#settings-form");
+const settingsError = $<HTMLParagraphElement>(".settings-error");
+const field = (name: string) => settingsForm.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement;
+const split = (id: string) => [id.slice(0, id.indexOf("/")), id.slice(id.indexOf("/") + 1)];
+let settings: Settings | null = null;
+
+function showSettings(s: Settings): void {
+  settings = s;
+  const chip = $<HTMLButtonElement>("#model-chip");
+  chip.textContent = split(s.model)[1];
+  chip.title = `Model: ${s.model}`;
+  field("max_turns").value = String(s.max_turns);
+  field("max_tool_calls").value = String(s.max_tool_calls);
+}
+
+async function fillModels(): Promise<void> {
+  const models = await listModels();
+  if (!settings) return;
+  const current = settings.model;
+  const groups = new Map<string, HTMLOptGroupElement>(); // one per provider
+  // The saved model stays selectable even if discovery missed it (server down, `ant auth login`).
+  for (const id of models.includes(current) ? models : [current, ...models]) {
+    const [provider, name] = split(id);
+    if (!groups.has(provider)) groups.set(provider, Object.assign(el("optgroup"), { label: provider }));
+    groups.get(provider)!.append(new Option(name, id));
+  }
+  const select = field("model");
+  select.replaceChildren(...groups.values());
+  select.value = current;
+}
+
+settingsMenu.addEventListener("beforetoggle", (e) => {
+  if ((e as ToggleEvent).newState !== "open") return;
+  // Pin it above the composer's right edge; the popover itself sits in the top layer.
+  const box = $(".box").getBoundingClientRect();
+  settingsMenu.style.right = `${innerWidth - box.right}px`;
+  settingsMenu.style.bottom = `${innerHeight - box.top + 8}px`;
+  settingsError.hidden = true;
+  if (settings && !field("model").value) field("model").replaceChildren(new Option(split(settings.model)[1], settings.model));
+  fillModels().catch((err) => showSettingsError(err)); // fresh, so newly pulled local models appear
+});
+
+function showSettingsError(err: unknown): void {
+  settingsError.textContent = String(err);
+  settingsError.hidden = false;
+}
+
+settingsForm.onsubmit = (e) => e.preventDefault();
+settingsForm.onchange = async () => {
+  if (!settingsForm.reportValidity()) return;
+  try {
+    showSettings(await saveSettings({
+      model: field("model").value,
+      max_turns: Number(field("max_turns").value),
+      max_tool_calls: Number(field("max_tool_calls").value),
+    }));
+    settingsError.hidden = true;
+  } catch (err) {
+    showSettingsError(err);
+    if (settings) {
+      field("model").value = settings.model; // back to what's actually saved
+      showSettings(settings);
+    }
+  }
+};
+
 // An unknown thread id (deleted, mistyped) falls back to a new conversation.
 window.onhashchange = () => show().catch(() => (location.hash = ""));
 
 async function start(): Promise<void> {
-  [me, threads] = await Promise.all([getMe(), listThreads()]);
+  const [user, list, saved] = await Promise.all([getMe(), listThreads(), getSettings()]);
+  [me, threads] = [user, list];
+  showSettings(saved);
   profileButton.querySelector(".avatar")!.textContent = me.name[0];
   profileButton.querySelector(".name")!.textContent = me.name;
   await show().catch(() => (location.hash = ""));

@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
+CREATE TABLE IF NOT EXISTS settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),  -- one row: app-wide settings
+  data TEXT NOT NULL  -- JSON: {model, max_turns, max_tool_calls}
+);
 """
 
 conn: sqlite3.Connection
@@ -73,3 +77,15 @@ def add_message(thread_id: str, message: dict) -> None:
         (thread_id, json.dumps(message), now),
     )
     conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now, thread_id))
+
+
+def get_settings() -> dict:
+    row = conn.execute("SELECT data FROM settings WHERE id = 1").fetchone()
+    return json.loads(row["data"]) if row else {}
+
+
+def save_settings(settings: dict) -> None:
+    conn.execute(
+        "INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data",
+        (json.dumps(settings),),
+    )

@@ -54,6 +54,47 @@ The current user. For now this is always the dev profile:
 `auth` says how the user was authenticated. `"dev"` means no login. The UI shows this on the profile
 page.
 
+### `GET /api/models` → `200`
+
+Model ids that can be used right now, as `provider/model` strings:
+
+```json
+["openai/gpt-5-mini", "openai/gpt-5", "local/qwen3:8b"]
+```
+
+- Hosted providers appear only when their key is set, and list their allowlist (`OPENAI_MODELS`,
+  `ANTHROPIC_MODELS`, `GEMINI_MODELS`). See the configuration table in
+  [ARCHITECTURE.md](ARCHITECTURE.md#configuration).
+- `local/` models are whatever `GET {LOCAL_LLM_URL}/models` returns at the time of the request, so a
+  newly pulled model shows up with no restart. If the local server is unreachable, it's skipped.
+
+### `GET /api/settings` → `200`
+
+App-wide settings that apply to every run:
+
+```json
+{"model": "local/qwen3:8b", "max_turns": 10, "max_tool_calls": 20}
+```
+
+- `model`: the model used for each run.
+- `max_turns`: the most model calls in one run. When it's reached, the run ends with an `error` event.
+- `max_tool_calls`: the most code executions in one run. Calls beyond that aren't run; each gets a
+  `{"error": "tool call limit reached …"}` result, so the model can still answer.
+
+Until something is saved, the values come from `DEFAULT_MODEL`, `MAX_TURNS` and `MAX_TOOL_CALLS`.
+
+### `PUT /api/settings` → `200` | `400` | `422`
+
+Replaces the settings. The body has the same shape as the `GET` response, with every field required,
+and the saved settings are returned.
+
+- `422`: `max_turns` is outside 1–100, or `max_tool_calls` is outside 0–500.
+- `400`: the model has an unknown provider or no name, or its provider needs a key that isn't set
+  (Google). The model doesn't have to appear in `GET /api/models`.
+
+Saved settings win over the env defaults until they're changed again. A run in flight keeps the
+settings it started with.
+
 ### `POST /api/threads` → `201`
 
 Creates an empty thread. There's no request body. `title` stays `null` until the first message.
@@ -110,10 +151,14 @@ Sends a user message and runs the agent until it gives a final answer.
 
 - If the thread has no title yet, it gets one: the first line of `content`, cut to 60 characters with
   `…`.
+- The current settings are read (see `GET /api/settings`). They stay fixed for this run.
 - The thread is marked as running. A second request for the same thread returns `409` until this run
   ends. Different threads can run at the same time.
 
 **The response** is a `text/event-stream` that stays open for the whole run. See the next section.
+
+**To stop a run,** close the connection (the UI aborts its `fetch`). The server cancels the run: text
+streamed so far is saved as the assistant message, and running code is killed. There's no stop route.
 
 To watch a run from the shell:
 
@@ -185,7 +230,7 @@ routes, which never reach the server:
 
 | Milestone | Change |
 |---|---|
-| M3 | `GET /api/models`. `POST …/messages` accepts an optional `model`, and responses include `threads.model` and each message's `model`. |
+| M3 | `POST …/messages` accepts an optional `model` that overrides the setting for that thread, and responses include `threads.model` and each message's `model`. |
 | M5 | `GET` and `DELETE /api/threads/{id}/sandbox`, and a `sandbox.status` event |
 | M7 | A `tool.output` event that streams stdout and stderr while code runs |
 | M8 | `POST /api/auth/login` and `POST /api/auth/logout`. Session cookies. `GET /api/me` returns `401` when logged out. Every thread route is limited to the caller's own threads. |

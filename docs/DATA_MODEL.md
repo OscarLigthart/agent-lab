@@ -28,7 +28,16 @@ CREATE TABLE messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX messages_thread ON messages(thread_id, id);
+
+CREATE TABLE settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),  -- at most one row: app-wide settings
+  data TEXT NOT NULL           -- JSON: {"model", "max_turns", "max_tool_calls"}
+);
 ```
+
+`settings` is empty until settings are saved from the UI. `main.current_settings()` lays the saved
+JSON over the env defaults, so a field that was never saved falls back to its env var. M8 (login)
+would make this per user.
 
 Connection settings, from `db.connect()`:
 
@@ -117,6 +126,7 @@ The code never ran when the result is just `{"error": "<message>"}`:
 |---|---|
 | `invalid tool call: ...` | Unknown tool, invalid JSON, or a missing or non-string `code` |
 | `sandbox failure: ...` | The sandbox backend raised an exception |
+| `tool call limit reached (...)` | The run already used its `max_tool_calls` (see `GET /api/settings`) |
 | `interrupted` | Synthetic. Inserted at load time for a call that never got a result. Never persisted. |
 
 The `tool.completed` SSE event carries the same object, plus `call_id`.
@@ -139,8 +149,9 @@ These ordering rules hold, and the OpenAI API requires them:
 
 ### When the ordering breaks
 
-If a run is cancelled after row 2 but before row 3 (for example the browser closed), the database
-holds a `tool_calls` message with no answer. The rows are left as they are.
+If a run is cancelled after row 2 but before row 3 (the stop button, or the browser closed), the
+database holds a `tool_calls` message with no answer. The rows are left as they are. A run cancelled
+while the model is still writing text instead saves that partial text as a plain assistant message.
 
 Instead, `agent.close_dangling_tool_calls()` repairs the history in memory on every load. It inserts
 an `{"error": "interrupted"}` tool message for each unanswered call, after any results that call's
@@ -179,14 +190,15 @@ runtime/
 
 ## Frontend types
 
-`frontend/src/events.ts` mirrors these shapes: `Thread`, `Message` (a union by `role`), `ToolCall`,
-`ToolResult` and `AgentEvent`. They're kept in sync by hand. Change both sides together.
+`frontend/src/events.ts` mirrors these shapes: `Thread`, `Settings`, `Message` (a union by `role`),
+`ToolCall`, `ToolResult` and `AgentEvent`. They're kept in sync by hand. Change both sides together.
 
 ## Planned
 
 **M3** adds two nullable columns, through an `ALTER TABLE` run at startup when they're missing:
 
-- `threads.model`: the selected model id, such as `local/qwen3:8b`. `NULL` means `DEFAULT_MODEL`.
+- `threads.model`: a per-thread model id, such as `local/qwen3:8b`. `NULL` means the model in
+  `settings`.
 - `messages.model`: which model wrote an assistant message. It's a column rather than a field in
   `data` because the OpenAI API rejects unknown fields on messages.
 

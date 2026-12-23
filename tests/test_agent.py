@@ -63,12 +63,38 @@ def test_bad_arguments_go_back_to_llm(tmp_path):
     assert events[-1][0] == "message.completed"
 
 
-def test_max_iterations(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "MAX_ITERATIONS", 2)
+def test_turn_and_tool_call_limits(tmp_path):
     tid, sb = setup(tmp_path)
-    call = [("c", json.dumps({"code": "pass"}))]
-    events = collect(agent.run(tid, "loop", sb, fake_llm(call, call)))
-    assert events[-1][0] == "error"
+    call = [("c", json.dumps({"code": "print(1)"}))]
+    events = collect(agent.run(tid, "loop", sb, fake_llm(call, call), max_turns=2))
+    assert events[-1] == ("error", {"message": "stopped after 2 turns without a final answer"})
+
+    two = [("a", json.dumps({"code": "print(1)"})), ("b", json.dumps({"code": "print(2)"}))]
+    events = collect(agent.run(tid, "again", sb, fake_llm(two, "done"), max_tool_calls=1))
+    done = [d for e, d in events if e == "tool.completed"]
+    assert done[0]["stdout"] == "1\n" and "limit reached" in done[1]["error"]
+    assert events[-1][0] == "message.completed"
+
+
+def test_stop_keeps_partial_text(tmp_path):
+    tid, sb = setup(tmp_path)
+
+    async def slow(messages, tools):
+        yield {"type": "text", "text": "Working on"}
+        await asyncio.sleep(10)
+
+    async def go():
+        async def consume():
+            async for _ in agent.run(tid, "hi", sb, slow):
+                pass
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert db.get_messages(tid)[-1] == {"role": "assistant", "content": "Working on"}
 
 
 def test_files_persist_per_thread(tmp_path):
@@ -121,6 +147,34 @@ def test_http_sse_round_trip(tmp_path, monkeypatch):
         assert client.post(f"/api/threads/{tid}/messages", json={"content": "  \n "}).status_code == 422
         assert client.delete(f"/api/threads/{tid}").status_code == 204
         assert client.get(f"/api/threads/{tid}").status_code == 404
+
+
+def test_settings_apply_to_the_next_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
+    with TestClient(main.app) as client:
+        settings = client.get("/api/settings").json()
+        assert settings["model"] == llm.DEFAULT_MODEL and settings["max_turns"] == agent.MAX_TURNS
+        assert client.put("/api/settings", json={**settings, "model": "gpt-5-mini"}).status_code == 400
+        assert client.put("/api/settings", json={**settings, "max_turns": 0}).status_code == 422
+        new = {"model": "local/qwen3:8b", "max_turns": 1, "max_tool_calls": 3}
+        assert client.put("/api/settings", json=new).json() == new
+        assert client.get("/api/settings").json() == new
+
+        used = []
+        monkeypatch.setattr(main, "get_llm", lambda model=None: used.append(model) or fake_llm(
+            [("c1", json.dumps({"code": "print(1)"}))]))
+        tid = client.post("/api/threads").json()["id"]
+        body = client.post(f"/api/threads/{tid}/messages", json={"content": "go"}).text
+        assert used == ["local/qwen3:8b"] and "stopped after 1 turns" in body
+
+
+def test_list_models(monkeypatch):
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_MODELS", "gpt-5-mini, gpt-5")
+    monkeypatch.setenv("LOCAL_LLM_URL", "http://127.0.0.1:9/v1")  # nothing listens: skipped
+    assert asyncio.run(llm.list_models()) == ["openai/gpt-5-mini", "openai/gpt-5"]
 
 
 def test_title_is_first_line_truncated(tmp_path, monkeypatch):
@@ -290,4 +344,6 @@ def test_get_llm_resolves_provider_prefixes(monkeypatch):
         llm.get_llm("google/gemini-3.6-flash")
     with pytest.raises(ValueError, match="expected openai/"):
         llm.get_llm("gpt-5-mini")
+    with pytest.raises(ValueError):
+        llm.get_llm("openai/")
     assert llm.get_llm("local/qwen3:8b") is llm.get_llm("local/qwen3:8b")
