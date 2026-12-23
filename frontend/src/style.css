@@ -1,0 +1,43 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.5 system-ui, sans-serif;
+  --muted: color-mix(in srgb, CanvasText 55%, Canvas);
+  --line: color-mix(in srgb, CanvasText 15%, Canvas);
+  --soft: color-mix(in srgb, CanvasText 5%, Canvas);
+  --accent: #3b6fe0;
+  --ok: #2e8b57;
+  --fail: #c0392b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template-columns: 260px 1fr; }
+
+aside { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+aside button { margin: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+aside button:hover { background: var(--soft); }
+#threads { list-style: none; margin: 0; padding: 0 8px; overflow-y: auto; }
+#threads li { padding: 8px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#threads li:hover { background: var(--soft); }
+#threads li.active { background: var(--line); }
+
+main { display: flex; flex-direction: column; min-height: 0; }
+#log { flex: 1; overflow-y: auto; padding: 24px max(24px, calc((100% - 760px) / 2)); display: flex; flex-direction: column; gap: 12px; }
+
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; max-width: 80%; background: var(--soft); border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
+.msg.error { color: var(--fail); }
+
+.tool { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tool summary { display: flex; justify-content: space-between; padding: 6px 12px; background: var(--soft); cursor: pointer; font-family: ui-monospace, monospace; font-size: 13px; }
+.tool pre { margin: 0; padding: 8px 12px; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow-y: auto; }
+.tool .code { border-bottom: 1px solid var(--line); }
+.tool pre.stderr, .tool pre.error { color: var(--fail); }
+.tool .label { padding: 4px 12px 0; font-size: 12px; color: var(--muted); }
+.badge { font-size: 12px; }
+.badge.running { color: var(--muted); }
+.badge.ok { color: var(--ok); }
+.badge.fail { color: var(--fail); }
+
+#composer { padding: 12px max(24px, calc((100% - 760px) / 2)) 24px; }
+#composer[inert] { opacity: 0.6; }
+#input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; resize: none; background: Canvas; color: inherit; }
+#input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }

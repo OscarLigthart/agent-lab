@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>agent-lab</title>
+  </head>
+  <body>
+    <aside>
+      <button id="new" type="button">+ New conversation</button>
+      <ul id="threads" aria-label="Conversations"></ul>
+    </aside>
+    <main>
+      <div id="log" aria-live="polite"></div>
+      <form id="composer">
+        <textarea id="input" rows="3" placeholder="Send a message… (Enter to send, Shift+Enter for newline)" aria-label="Message"></textarea>
+      </form>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
