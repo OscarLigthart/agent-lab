@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
 from app import agent, db
+from app.llm import get_llm
 from app.sandbox import Sandbox, get_sandbox
 
 log = logging.getLogger(__name__)
@@ -92,7 +93,7 @@ async def send_message(thread_id: str, body: NewMessage):
 
     async def stream():
         try:
-            async for event, data in agent.run(thread_id, body.content, sandbox):
+            async for event, data in agent.run(thread_id, body.content, sandbox, get_llm()):
                 yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
         except Exception as e:
             log.exception("agent run failed")

@@ -33,8 +33,11 @@ docker compose up --build                # full app on http://127.0.0.1:8000 (ne
   - Don't add abstractions with a single implementation.
   - Split a file only when it gets long.
   - Mark deliberate shortcuts with a `ponytail:` comment that names their limit.
-- **Respect the boundaries.** The agent loop (`app/agent.py`) talks to execution only through the
-  `Sandbox` protocol in `app/sandbox/__init__.py`. It never imports a backend.
+- **Respect the boundaries.** The agent loop (`app/agent.py`) never imports a provider SDK or a
+  sandbox backend.
+  - Models: only through the `LLM` type and `get_llm()` in `app/llm.py`.
+  - Execution: only through the `Sandbox` protocol in `app/sandbox/__init__.py`.
+  - A new provider means a new adapter in `app/llm.py`. Never change the loop for one.
 - **Messages are OpenAI-format JSON** in `messages.data`. Never add custom fields to them, because the
   API rejects unknown fields. Metadata goes in its own column.
 - **Change these together:**
@@ -44,7 +47,8 @@ docker compose up --build                # full app on http://127.0.0.1:8000 (ne
     migration tool), + `docs/DATA_MODEL.md`.
   - An env var: `.env.example` + the configuration table in `docs/ARCHITECTURE.md`.
 - **Tests:** add to `tests/test_agent.py`.
-  - Fake the LLM by passing `llm=` to `agent.run`, or by monkeypatching `agent.openai_llm`.
+  - Fake the LLM by passing any `async def fake(messages, tools)` as `llm` to `agent.run`. For HTTP
+    tests, monkeypatch `main.get_llm` instead.
   - Use an in-memory database and a temporary directory.
 - **UI colours:** only through the `light-dark()` variables in `frontend/src/style.css`, so dark mode
   keeps working.

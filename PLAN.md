@@ -56,7 +56,8 @@ agent-lab/
 │   ├── main.py               # FastAPI app, routes, SSE, startup reconciliation, settings (env vars),
 │   │                         # serves frontend/dist in production
 │   ├── db.py                 # sqlite3 schema + query helpers (stdlib, one connection)
-│   ├── agent.py              # providers + model list, LLM call, tool schema, agent loop
+│   ├── llm.py                # LLM contract, OpenAI-compatible adapter, get_llm(model) resolver
+│   ├── agent.py              # tool schema + agent loop (model-agnostic)
 │   └── sandbox/
 │       ├── __init__.py       # Sandbox protocol + get_sandbox() picks backend from SANDBOX_BACKEND
 │       ├── local.py          # subprocess on the host: dev/macOS only, NOT isolated
@@ -207,8 +208,11 @@ answer, and the card shows everything.
 - Ollama, vLLM and llama.cpp's `llama-server` all serve the OpenAI Chat Completions API
   (`/v1/chat/completions` and `/v1/models`), with streaming and tool calls.
 - So a provider is just a `base_url` + `api_key` for `AsyncOpenAI`. There's no new SDK and no new
-  dependency. `openai_llm` takes the client and the model name as parameters instead of reading
-  globals.
+  dependency.
+- `app/llm.py` already has `openai_compatible(model, base_url, api_key)` and the `get_llm(model)`
+  resolver.
+  - This milestone teaches `get_llm` the `provider/model` ids.
+  - The agent loop doesn't change.
 - **The default local server is Ollama.** `ollama pull` manages models, and it runs on CPU or GPU.
   - Use vLLM instead if you have a large GPU and need throughput. Tool calling there needs
     `--enable-auto-tool-choice --tool-call-parser <parser>`.

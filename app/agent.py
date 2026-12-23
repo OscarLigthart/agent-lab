@@ -1,19 +1,18 @@
-"""Agent loop: LLM call -> optional tool calls -> repeat until a final answer."""
+"""Agent loop: LLM call -> optional tool calls -> repeat until a final answer.
 
-import functools
+Model-agnostic: the LLM is a parameter (see app/llm.py for the contract)."""
+
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Callable
-
-from openai import AsyncOpenAI
+from collections.abc import AsyncIterator
 
 from app import db
+from app.llm import LLM
 from app.sandbox import Sandbox
 
 log = logging.getLogger(__name__)
 
-MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-mini")
 MAX_ITERATIONS = int(os.environ.get("MAX_ITERATIONS", "10"))
 EXEC_TIMEOUT = float(os.environ.get("EXEC_TIMEOUT", "30"))
 
@@ -41,40 +40,7 @@ TOOLS = [{
     },
 }]
 
-# An LLM is an async generator of {"type": "text", "text"} chunks, then at most one
-# {"type": "tool_calls", "tool_calls": [...]} carrying OpenAI-format tool calls.
-LLM = Callable[[list[dict]], AsyncIterator[dict]]
 Event = tuple[str, dict]
-
-
-@functools.cache
-def _client() -> AsyncOpenAI:
-    return AsyncOpenAI()
-
-
-async def openai_llm(messages: list[dict]) -> AsyncIterator[dict]:
-    stream = await _client().chat.completions.create(
-        model=MODEL, messages=messages, tools=TOOLS, stream=True
-    )
-    calls: dict[int, dict] = {}
-    async for chunk in stream:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        if delta.content:
-            yield {"type": "text", "text": delta.content}
-        for tc in delta.tool_calls or []:
-            call = calls.setdefault(
-                tc.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
-            )
-            if tc.id:
-                call["id"] = tc.id
-            if tc.function and tc.function.name:
-                call["function"]["name"] = tc.function.name
-            if tc.function and tc.function.arguments:
-                call["function"]["arguments"] += tc.function.arguments
-    if calls:
-        yield {"type": "tool_calls", "tool_calls": [calls[i] for i in sorted(calls)]}
 
 
 def close_dangling_tool_calls(history: list[dict]) -> list[dict]:
@@ -112,14 +78,13 @@ def _parse_code(call: dict) -> str:
     return code
 
 
-async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM | None = None) -> AsyncIterator[Event]:
-    llm = llm or openai_llm
+async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM) -> AsyncIterator[Event]:
     db.add_message(thread_id, {"role": "user", "content": user_text})
     history = close_dangling_tool_calls(db.get_messages(thread_id))
 
     for _ in range(MAX_ITERATIONS):
         text, tool_calls = "", []
-        async for chunk in llm([SYSTEM, *history]):
+        async for chunk in llm([SYSTEM, *history], TOOLS):
             if chunk["type"] == "text":
                 text += chunk["text"]
                 yield "message.delta", {"text": chunk["text"]}

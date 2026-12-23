@@ -9,9 +9,11 @@ For storage, see [DATA_MODEL.md](DATA_MODEL.md).
 flowchart LR
   UI["Browser<br/>frontend/ (TS + Vite)"] -- "REST + SSE<br/>/api/*" --> API["app/main.py<br/>FastAPI"]
   API --> AGENT["app/agent.py<br/>agent loop"]
+  API -- "get_llm(model)" --> LLMS["app/llm.py<br/>LLM adapters"]
   API --> DB[("app/db.py<br/>SQLite")]
   AGENT --> DB
-  AGENT -- "chat.completions<br/>stream + tools" --> LLM["OpenAI API"]
+  AGENT -- "llm(messages, tools)" --> LLMS
+  LLMS -- "chat.completions<br/>stream + tools" --> PROV["OpenAI or any<br/>compatible server"]
   AGENT -- "execute(thread_id, code)" --> SB["app/sandbox/<br/>Sandbox protocol"]
   SB --> LOCAL["local.py<br/>subprocess"]
   SB -. "M5" .-> FC["firecracker.py<br/>microVM per thread"]
@@ -21,6 +23,7 @@ The system has three boundaries, and each side knows only the interface, never t
 
 | Boundary | Interface | Lives in |
 |---|---|---|
+| Agent ↔ LLM | `llm(messages, tools)` → text chunks, then tool calls | `app/llm.py` (`LLM`) |
 | Agent ↔ tools | `execute_code(code)` tool schema → JSON result | `app/agent.py` (`TOOLS`) |
 | Control plane ↔ sandbox | `Sandbox.execute(thread_id, code, timeout)`, `Sandbox.destroy(thread_id)` | `app/sandbox/__init__.py` |
 | Host ↔ guest | NDJSON over vsock | not built yet (M4) |
@@ -48,9 +51,45 @@ The system has three boundaries, and each side knows only the interface, never t
 Routes, request and response bodies, status codes and the SSE event stream are all documented in
 **[API.md](API.md)**.
 
+### `app/llm.py`: LLM adapters
+
+The agent loop never imports a provider SDK. It receives an `LLM`, a plain callable type:
+
+```python
+LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
+# llm(messages, tools) yields {"type": "text", "text"} chunks, then at most one
+# {"type": "tool_calls", "tool_calls": [...]}
+```
+
+- **Canonical format.** `messages`, `tools` and `tool_calls` use the OpenAI Chat Completions format,
+  which is also what the database stores.
+  - An adapter for an API with a different format, such as Anthropic's or Gemini's native APIs,
+    converts to and from it internally.
+  - That way, neither the loop nor the stored history changes when the provider does.
+- **`get_llm(model=None)`** is the only place a model id becomes an LLM.
+  - `main.py` calls it once per run, and the result is cached per model.
+  - M3 extends it with provider prefixes such as `local/qwen3:8b`.
+- **`openai_compatible(model, base_url, api_key)`** works with any server that implements the OpenAI
+  Chat Completions API: OpenAI, Ollama, vLLM, Groq, OpenRouter and others.
+  - `base_url` and `api_key` default to the SDK's `OPENAI_BASE_URL` and `OPENAI_API_KEY`.
+  - The client is created on first use, so a missing key shows up as an SSE `error`, not a failed
+    request.
+- **`assemble_openai_stream(stream)`** turns OpenAI-style streamed chunks into contract chunks.
+  - Tool calls arrive in fragments keyed by `index`: the id and name come once, and the arguments are
+    spread across many chunks.
+  - The finished calls are emitted together once the stream ends.
+  - It's a pure function, so it's tested directly with fake chunks.
+
+To add a provider:
+
+1. Write a function that returns an `LLM`.
+2. Map its model ids in `get_llm`.
+
+Nothing else changes.
+
 ### `app/agent.py`: agent loop
 
-`run(thread_id, user_text, sandbox, llm=None)` is an async generator that yields `(event, data)`:
+`run(thread_id, user_text, sandbox, llm)` is an async generator that yields `(event, data)`:
 
 ```mermaid
 sequenceDiagram
@@ -62,7 +101,7 @@ sequenceDiagram
   API->>A: run(thread_id, text)
   A->>DB: add user message, load history
   loop up to MAX_ITERATIONS
-    A->>L: [SYSTEM, ...history]
+    A->>L: llm([SYSTEM, ...history], TOOLS)
     L-->>A: text chunks (→ message.delta)
     L-->>A: tool_calls (optional, at the end)
     A->>DB: add assistant message
@@ -81,11 +120,11 @@ sequenceDiagram
 
 Key decisions:
 
-- **The LLM is a parameter.** An LLM is any async generator that yields
-  `{"type": "text", "text"}` chunks, followed by at most one `{"type": "tool_calls", "tool_calls"}`.
-  `openai_llm` is the production one. It accumulates OpenAI's streamed tool-call fragments by `index`
-  and emits them once the stream ends. Tests pass a scripted fake.
-  - `run` looks up `openai_llm` when it's called, not when it's defined, so tests can monkeypatch it.
+- **The LLM is a parameter.** `run` takes any `LLM` (see above) and passes it `TOOLS`. The loop
+  owns the tools, and the adapter only forwards them.
+  - Models can be swapped between runs on the same thread, because history is stored in the
+    canonical format.
+  - Tests pass a scripted fake.
 - **Persist as you go.** Each message is written the moment it's complete, so a crash or disconnect
   loses at most the assistant text that was still streaming.
 - **Repairing history.** `close_dangling_tool_calls` runs on every load.
@@ -220,7 +259,8 @@ All configuration comes from environment variables. With Compose they're read fr
 | Variable | Default | Used by |
 |---|---|---|
 | `OPENAI_API_KEY` | none (required) | OpenAI SDK |
-| `OPENAI_MODEL` | `gpt-5-mini` | `agent.py` |
+| `OPENAI_MODEL` | `gpt-5-mini` | `llm.py` (`DEFAULT_MODEL`) |
+| `OPENAI_BASE_URL` | OpenAI | OpenAI SDK. Point it at any OpenAI-compatible server. |
 | `MAX_ITERATIONS` | `10` | `agent.py` |
 | `EXEC_TIMEOUT` | `30` (seconds) | `agent.py` |
 | `SANDBOX_BACKEND` | `local` | `sandbox/__init__.py` |
@@ -258,6 +298,8 @@ covers:
 - timeout and output cap;
 - the environment being stripped of secrets;
 - history repair;
+- swapping models partway through a thread;
+- assembling fragmented, interleaved tool calls from a stream;
 - a full HTTP/SSE round trip through `TestClient`, including `/api/me`, whitespace validation and
   title truncation.
 
