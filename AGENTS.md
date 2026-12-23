@@ -21,9 +21,11 @@ uv sync                                  # Python deps
 uv run pytest                            # backend tests; no API key or network needed
 cd frontend && npm install && npm run build   # tsc type-check + bundle
 docker compose up --build                # full app on http://127.0.0.1:8000 (needs .env, see .env.example)
+make                                     # lists the shortcuts: make all / app / stop / destroy / test
 ```
 
-**Before calling anything done:** `uv run pytest && (cd frontend && npm run build)`.
+**Before calling anything done:** `uv run pytest && (cd frontend && npm run build)`. CI (`.github/workflows/ci.yml`) runs the
+same two checks on every PR and on pushes to `main`.
 
 ## Rules
 

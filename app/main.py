@@ -10,10 +10,10 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from app import agent, db
-from app.llm import get_llm
+from app.llm import DEFAULT_MODEL, get_llm, list_models
 from app.sandbox import Sandbox, get_sandbox
 
 log = logging.getLogger(__name__)
@@ -41,6 +41,18 @@ class NewMessage(BaseModel):
     content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100_000)]
 
 
+class Settings(BaseModel):
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
+    max_turns: Annotated[int, Field(ge=1, le=100)]
+    max_tool_calls: Annotated[int, Field(ge=0, le=500)]
+
+
+def current_settings() -> dict:
+    """Env defaults, overridden by whatever was saved from the UI."""
+    defaults = {"model": DEFAULT_MODEL, "max_turns": agent.MAX_TURNS, "max_tool_calls": agent.MAX_TOOL_CALLS}
+    return {**defaults, **db.get_settings()}
+
+
 def _thread_or_404(thread_id: str) -> dict:
     thread = db.get_thread(thread_id)
     if not thread:
@@ -55,6 +67,26 @@ DEV_USER = {"id": "dev", "name": "Developer", "auth": "dev"}
 def me():
     # ponytail: fixed dev profile, no auth. The login module (PLAN.md M8) replaces this.
     return DEV_USER
+
+
+@app.get("/api/models")
+async def models():
+    return await list_models()
+
+
+@app.get("/api/settings")
+def get_settings():
+    return current_settings()
+
+
+@app.put("/api/settings")
+def put_settings(body: Settings):
+    try:
+        get_llm(body.model)  # rejects an unknown provider, or Google without a key
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    db.save_settings(body.model_dump())
+    return body
 
 
 @app.post("/api/threads", status_code=201)
@@ -89,11 +121,14 @@ async def send_message(thread_id: str, body: NewMessage):
     if thread["title"] is None:
         first_line = body.content.splitlines()[0]
         db.set_title(thread_id, first_line if len(first_line) <= 60 else first_line[:59].rstrip() + "…")
+    settings = current_settings()  # fixed for this run; a change applies from the next message
     running.add(thread_id)
 
     async def stream():
         try:
-            async for event, data in agent.run(thread_id, body.content, sandbox, get_llm()):
+            llm = get_llm(settings["model"])
+            runner = agent.run(thread_id, body.content, sandbox, llm, settings["max_turns"], settings["max_tool_calls"])
+            async for event, data in runner:
                 yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
         except Exception as e:
             log.exception("agent run failed")

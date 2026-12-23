@@ -13,6 +13,12 @@ export interface User {
   auth: "dev"; // M8 adds real login modes
 }
 
+export interface Settings {
+  model: string; // provider/model, e.g. "local/qwen3:8b"
+  max_turns: number;
+  max_tool_calls: number;
+}
+
 export interface ToolCall {
   id: string;
   type: "function";
