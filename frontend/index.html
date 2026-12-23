@@ -31,11 +31,32 @@
         <div id="log" aria-live="polite"></div>
         <h2 class="greeting">What can I run for you?</h2>
         <form id="composer">
-          <textarea id="input" rows="3" placeholder="Send a message… (Enter to send, Shift+Enter for newline)" aria-label="Message"></textarea>
+          <div class="box">
+            <textarea id="input" rows="1" placeholder="Ask Agent Lab" aria-label="Message (Enter to send, Shift+Enter for a new line)"></textarea>
+            <button type="button" id="model-chip" class="model-chip" popovertarget="settings-menu" title="Model"></button>
+            <button type="button" class="icon-button" popovertarget="settings-menu" aria-label="Settings" title="Settings">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+            </button>
+            <button type="submit" id="send" class="send" aria-label="Send" title="Send" disabled>
+              <svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+              <svg class="stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </button>
+          </div>
         </form>
       </section>
       <section id="profile" hidden></section>
     </main>
+    <div id="settings-menu" class="menu settings-menu" popover>
+      <form id="settings-form">
+        <label>Model <select name="model" required></select></label>
+        <div class="limits">
+          <label>Max turns <input name="max_turns" type="number" min="1" max="100" required></label>
+          <label>Max tool calls <input name="max_tool_calls" type="number" min="0" max="500" required></label>
+        </div>
+        <p class="hint">Limits are per message. Changes apply from the next message.</p>
+        <p class="settings-error" role="alert" hidden></p>
+      </form>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

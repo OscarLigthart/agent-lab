@@ -213,8 +213,9 @@ answer, and the card shows everything.
 - So a provider is just a `base_url` + `api_key` for `AsyncOpenAI`. There's no new SDK and no new
   dependency.
 - Already built: `get_llm` resolves `provider/model` ids (`openai`, `local`, `google`, `anthropic`),
-  and `DEFAULT_MODEL` picks the default. See `docs/ARCHITECTURE.md`.
-  - This milestone adds model discovery, the per-thread choice and the UI.
+  `GET /api/models` discovers models, and an app-wide settings dialog picks the model and the run
+  limits. See `docs/ARCHITECTURE.md`.
+  - This milestone adds the per-thread choice and the rest of the UI.
   - The agent loop doesn't change.
 - **The default local server is Ollama.** `ollama pull` manages models, and it runs on CPU or GPU.
   - Use vLLM instead if you have a large GPU and need throughput. Tool calling there needs
@@ -290,9 +291,10 @@ prompt longer than its configured context length (the default is small).
 
 **UI**
 
-- A model `<select>` in the composer, filled from `/api/models`.
-  - When you open a thread it shows that thread's model. For a new thread it shows the last model
-    you picked, kept in `localStorage`.
+- The model `<select>` lives in the settings dialog, opened from the composer, filled from
+  `/api/models`.
+  - Per thread: when you open a thread it shows that thread's model. A new thread uses the model
+    in settings.
   - A change applies to the next message.
 - A small model label on each assistant message.
 - If the thread's saved model is no longer available, show it as unavailable and select the default.
@@ -318,6 +320,18 @@ prompt longer than its configured context length (the default is small).
 - History written under one model replays to another, checked by a fake LLM asserting the message
   shape.
 - An end-to-end check against a real Ollama, by hand.
+
+**Progress**
+
+- Done:
+  - `GET /api/models`: allowlists for hosted providers with a key, live discovery for `local/`.
+  - The settings dialog (`GET`/`PUT /api/settings`, a one-row `settings` table): the model, max turns
+    and max tool calls, applied to every run.
+  - The spike: Ollama with `qwen3:8b` streams tool calls in the shape `assemble_stream` expects. Checked
+    by hand: "What is 2**100? Use Python." ran code and answered.
+- Left: the per-thread model (`threads.model`, `messages.model`, the optional `model` on
+  `POST …/messages`), the model label on messages, context trimming, the `ollama` Compose profile,
+  and the README list of known-good models.
 
 **Done when:**
 
@@ -511,7 +525,8 @@ the profile page.
   - `OPENAI_API_KEY` and `OPENAI_MODELS`;
   - `LOCAL_LLM_URL` and `LOCAL_CONTEXT_TOKENS`;
   - `DEFAULT_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODELS`, `GEMINI_API_KEY` and `GEMINI_MODELS`;
-  - `SANDBOX_BACKEND`, `RUNTIME_DIR`, `MAX_ITERATIONS`, `EXEC_TIMEOUT` and `IDLE_TIMEOUT`.
+  - `SANDBOX_BACKEND`, `RUNTIME_DIR`, `MAX_TURNS`, `MAX_TOOL_CALLS`, `EXEC_TIMEOUT` and
+    `IDLE_TIMEOUT`.
 
 ## Later (explicitly not in scope)
 

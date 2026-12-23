@@ -41,11 +41,16 @@ The system has three boundaries, and each side knows only the interface, never t
   thread returns `404`.
 - `POST /api/threads/{id}/messages`:
   - sets the thread title from the first line of the first message;
+  - reads `current_settings()` (env defaults overlaid with the saved `settings` row), which stay fixed
+    for the run;
   - adds the thread to `running`, or returns `409` if it's already there;
   - returns a `StreamingResponse` that wraps `agent.run()`, with each `(event, data)` tuple becoming
     one SSE frame.
   - An unhandled exception becomes a final `error` event. The thread always leaves `running` in a
     `finally`.
+- `GET` and `PUT /api/settings`: the model, `max_turns` and `max_tool_calls`. `PUT` checks the model
+  with `get_llm`, so a bad id is a `400` at save time rather than an error on the next run.
+- `GET /api/models` returns `llm.list_models()`.
 - `GET /api/me` returns a fixed `DEV_USER`. This is the seam the login module (M8) replaces.
 - Serves `frontend/dist` at `/` when it exists, so production needs only one process.
 
@@ -79,8 +84,16 @@ LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
   - Ids are `provider/model`: `openai/gpt-5-mini`, `local/qwen3:8b`, `google/gemini-3.6-flash`,
     `anthropic/claude-opus-5-6`. `DEFAULT_MODEL` is used when none is given. An unknown provider
     raises `ValueError`.
+  - An empty model name (`openai/`) also raises `ValueError`.
   - `main.py` calls it once per run, inside the SSE stream, so a bad id or a missing key shows up as
     an `error` event. The result is cached per model, and clients are created on first use.
+- **`list_models()`** feeds the settings dialog. Hosted providers with a key contribute their
+  allowlist (`ALLOWLISTS`: env var, else a default list), because their own model lists are mostly
+  non-chat models. `local/` asks `GET {LOCAL_LLM_URL}/models` with a 3-second timeout, and skips the
+  server if that fails.
+  - *ponytail:* Anthropic is listed only when `ANTHROPIC_API_KEY` is set. With an `ant auth login`
+    profile instead, set `DEFAULT_MODEL` to an `anthropic/` id: the saved model always stays
+    selectable.
 - **`chat_completions(model, base_url, api_key, gemini)`**
   - `to_chat(messages, gemini)` whitelists the fields OpenAI knows, dropping `_replay`.
   - Gemini 3+ rejects a replayed function call without its thought signature. The signature arrives
@@ -107,7 +120,7 @@ add a module that returns an `LLM`, then map its prefix in `get_llm`. Nothing el
 
 ### `app/agent.py`: agent loop
 
-`run(thread_id, user_text, sandbox, llm)` is an async generator that yields `(event, data)`:
+`run(thread_id, user_text, sandbox, llm, max_turns, max_tool_calls)` is an async generator that yields `(event, data)`:
 
 ```mermaid
 sequenceDiagram
@@ -118,7 +131,7 @@ sequenceDiagram
   participant S as sandbox
   API->>A: run(thread_id, text)
   A->>DB: add user message, load history
-  loop up to MAX_ITERATIONS
+  loop up to max_turns
     A->>L: llm([SYSTEM, ...history], TOOLS)
     L-->>A: text chunks (→ message.delta)
     L-->>A: tool_calls (optional, at the end)
@@ -127,13 +140,13 @@ sequenceDiagram
       A-->>API: message.completed
     else per tool call
       A-->>API: tool.started
-      A->>S: execute(thread_id, code, EXEC_TIMEOUT)
+      A->>S: execute(thread_id, code, EXEC_TIMEOUT), while under max_tool_calls
       S-->>A: result dict
       A->>DB: add tool message
       A-->>API: tool.completed
     end
   end
-  A-->>API: error (iteration limit)
+  A-->>API: error (turn limit)
 ```
 
 Key decisions:
@@ -143,8 +156,16 @@ Key decisions:
   - Models can be swapped between runs on the same thread, because history is stored in the
     canonical format.
   - Tests pass a scripted fake.
-- **Persist as you go.** Each message is written the moment it's complete, so a crash or disconnect
-  loses at most the assistant text that was still streaming.
+- **Persist as you go.** Each message is written the moment it's complete, so a crash loses at most
+  the assistant text that was still streaming.
+- **Stopping.** A client disconnect (the stop button, or closing the tab) cancels the run: Starlette
+  cancels the response task, which raises `CancelledError` at whatever the loop is awaiting.
+  - Mid-reply, the text streamed so far is saved as the assistant message, so it survives a reload.
+  - Mid-execution, the sandbox's `finally` kills the process group. The call has no result, so it
+    reads as interrupted (see "Repairing history").
+  - *ponytail:* this relies on uvicorn reporting ASGI spec 2.3, so that Starlette watches for the
+    disconnect. Under spec 2.4 a run would only notice on its next write. Add a stop route if that
+    changes.
 - **Repairing history.** `close_dangling_tool_calls` runs on every load.
   - Problem: when a run is cut off between an assistant `tool_calls` message and its `tool` results,
     the OpenAI API rejects the next request.
@@ -154,7 +175,9 @@ Key decisions:
   that the LLM can see and recover from:
   - an unknown tool name;
   - arguments that aren't valid JSON, or are missing `code`, or have a `code` that isn't a string;
-  - an exception raised by the sandbox.
+  - an exception raised by the sandbox;
+  - going over `max_tool_calls`. The call isn't run, and the result tells the model to answer without
+    code. That's why the turn limit, not the tool limit, is what ends a runaway run.
 - **The system prompt is not stored.** `SYSTEM` is prepended on every call. It tells the model that
   files persist between calls but variables don't, which matches the subprocess-per-call backend.
 
@@ -188,7 +211,7 @@ Strict TypeScript bundled by Vite, with no framework and no runtime dependencies
 
 | File | Role |
 |---|---|
-| `src/events.ts` | Types for `Thread`, `User`, `Message`, `ToolResult` and `AgentEvent`, a discriminated union on `event`. Mirrors the backend by hand. |
+| `src/events.ts` | Types for `Thread`, `User`, `Settings`, `Message`, `ToolResult` and `AgentEvent`, a discriminated union on `event`. Mirrors the backend by hand. |
 | `src/api.ts` | `request<T>()` for REST. `sendMessage()` POSTs, then parses the SSE stream from `fetch` + `ReadableStream` into typed events. `EventSource` can't POST. |
 | `src/main.ts` | Routing, rendering and state (see below). |
 | `src/style.css` | Layout, and theme variables defined with `light-dark()` (see Theming below). |
@@ -207,6 +230,25 @@ gives you closing on an outside click and on Esc for free. It has two parts:
 
 - "Profile" goes to `#profile`.
 - A theme switch: System, Light or Dark.
+
+**Composer.** One rounded pill: the textarea (it grows up to 200 px, then scrolls), a model chip, a
+settings button, and a round send button.
+
+- **Send / stop.** The round button is a play icon (disabled while the textarea is empty). While a run
+  is in flight it turns red with a stop icon. Stop calls `abort()` on the run's `AbortController`,
+  which drops the fetch. On the server, Starlette sees the disconnect and cancels the run (see the
+  agent loop's "Stopping"). The UI marks running tool cards as stopped and adds a "Stopped" note.
+- **Working feedback.** Animated "Thinking" dots sit at the end of the log whenever the UI is waiting
+  on the model: after sending, and again after each `tool.completed`. They're removed by the next
+  `message.delta`, `tool.started`, `message.completed` or `error`. A running tool card's badge has a
+  spinner.
+- **Settings menu.** The settings button and the model chip both open `#settings-menu`, a native
+  popover. `beforetoggle` pins it above the composer's right edge. It holds the model `<select>`
+  (grouped by provider in `<optgroup>`s), max turns and max tool calls.
+  - Opening it fetches `GET /api/models` fresh, so newly pulled local models appear. The saved model
+    is always offered, even when discovery didn't return it.
+  - Every change is saved at once with `PUT /api/settings`. On an error the menu shows the message
+    and the fields go back to the saved values.
 
 **Theming:**
 
@@ -244,7 +286,8 @@ and forward buttons work.
   - `show()` bumps a `generation` counter. A stream from an older generation keeps reading, so the run
     finishes on the server, but stops drawing.
   - If you come back to that thread before it ends, it's redrawn from storage when the stream closes.
-- The composer is `inert` while any run is in flight.
+- One run at a time: while any run is in flight, sending is blocked (the textarea stays editable)
+  and the button is the stop button, even after navigating to another thread.
 
 In development, Vite serves the UI and forwards `/api` to `API_URL` (default
 `http://127.0.0.1:8000`). In production, FastAPI serves the built `frontend/dist`.
@@ -283,7 +326,11 @@ All configuration comes from environment variables. With Compose they're read fr
 | `GEMINI_API_KEY` | none | `llm/__init__.py`, for `google/` |
 | `LOCAL_LLM_URL` | `http://localhost:11434/v1` | `llm/__init__.py`, for `local/` |
 | `LOCAL_LLM_KEY` | `local` | `llm/__init__.py`, for `local/` servers that check a key |
-| `MAX_ITERATIONS` | `10` | `agent.py` |
+| `OPENAI_MODELS` | `gpt-5-mini,gpt-5` | `llm/__init__.py`. Offered in settings when `OPENAI_API_KEY` is set. |
+| `ANTHROPIC_MODELS` | `claude-opus-5-6,claude-sonnet-5-6` | `llm/__init__.py`. Offered when `ANTHROPIC_API_KEY` is set. |
+| `GEMINI_MODELS` | `gemini-3.6-flash` | `llm/__init__.py`. Offered when `GEMINI_API_KEY` is set. |
+| `MAX_TURNS` | `10` | `agent.py`. Default for the `max_turns` setting: model calls per message. |
+| `MAX_TOOL_CALLS` | `20` | `agent.py`. Default for the `max_tool_calls` setting: code runs per message. |
 | `EXEC_TIMEOUT` | `30` (seconds) | `agent.py` |
 | `SANDBOX_BACKEND` | `local` | `sandbox/__init__.py` |
 | `RUNTIME_DIR` | `runtime` (`/srv/runtime` in Docker) | `main.py` |
@@ -306,6 +353,17 @@ backend, the model's code runs as this user.
   the database and sandbox directories. The port is published on `127.0.0.1` only.
 - **`web` service** (`--profile dev`): Vite with hot reload on port 5173, forwarding `/api` to `api`.
 
+The `Makefile` wraps this: `make app` is the `api` service, and `make all` adds the `dev` profile
+plus a native Ollama. Ollama runs on the host, not in Compose, so it can use the Mac GPU; the
+container reaches it through `LOCAL_LLM_URL=http://host.docker.internal:11434/v1`.
+
+- `make ollama` starts `ollama serve` only if nothing answers on `:11434`. It records the pid in
+  `runtime/ollama.pid` and pulls `LOCAL_MODEL` (default `qwen3:8b`) if it's missing.
+- `make stop` stops the containers, and kills Ollama only if that pid file exists, so an Ollama you
+  started yourself is left running.
+- `make destroy` also removes the containers, network and built image. It keeps `runtime/` (the
+  database and sandbox files).
+
 There is no authentication. Keep the app bound to localhost.
 
 ## Tests
@@ -315,7 +373,8 @@ covers:
 
 - the tool-call → answer event sequence and the persisted messages;
 - invalid tool arguments;
-- the iteration limit;
+- the turn and tool-call limits;
+- stopping a run keeps the text already streamed;
 - file persistence and isolation between threads;
 - timeout and output cap;
 - the environment being stripped of secrets;
@@ -325,7 +384,8 @@ covers:
 - converting history for each protocol: field whitelisting, Gemini signatures, Anthropic blocks and
   merged tool results, replay after a fallback;
 - an Anthropic tool round trip against a fake client (thinking replayed verbatim), and a refusal;
-- resolving `provider/model` ids;
+- resolving `provider/model` ids, and listing models from allowlists with an unreachable local server;
+- settings: defaults, validation (`400`, `422`), and the saved model and limits reaching the next run;
 - a full HTTP/SSE round trip through `TestClient`, including `/api/me`, whitespace validation and
   title truncation.
 
@@ -334,10 +394,10 @@ Type checking for the frontend is `npm run build`, which runs `tsc` first.
 ## What changes next
 
 - **M3:** model choice.
-  - Provider routing is already built (see `app/llm/`). M3 adds model discovery:
-    `GET /api/models`, the chosen model saved on each thread, and history trimming for small context
-    windows.
-  - A model picker in the UI and an opt-in `ollama` Compose service.
+  - Already built: provider routing (`app/llm/`), model discovery (`GET /api/models`), and an
+    app-wide model choice in the settings dialog.
+  - Left: a per-thread model override, recording which model wrote each message, history trimming for
+    small context windows, and an opt-in `ollama` Compose service.
   - The agent loop keeps its shape: `run` just gets the LLM for the thread's model.
 - **M4:** a guest agent and protocol in `guest/`. No changes to `app/`.
 - **M5:** `sandbox/firecracker.py` as a second backend. `SANDBOX_BACKEND=firecracker` switches to it,

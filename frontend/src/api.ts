@@ -1,4 +1,4 @@
-import type { AgentEvent, Message, Thread, User } from "./events";
+import type { AgentEvent, Message, Settings, Thread, User } from "./events";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -7,14 +7,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const getMe = () => request<User>("/api/me");
-export const listThreads =() => request<Thread[]>("/api/threads");
+export const listThreads = () => request<Thread[]>("/api/threads");
 export const createThread = () => request<Thread>("/api/threads", { method: "POST" });
 export const getThread = (id: string) => request<Thread & { messages: Message[] }>(`/api/threads/${id}`);
+export const listModels = () => request<string[]>("/api/models");
+export const getSettings = () => request<Settings>("/api/settings");
+export const saveSettings = (s: Settings) =>
+  request<Settings>("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(s),
+  });
 
 /** POST a message and yield the agent's SSE events as they arrive. */
-export async function* sendMessage(threadId: string, content: string): AsyncGenerator<AgentEvent> {
+/** Aborting `signal` disconnects, which cancels the run on the server. */
+export async function* sendMessage(threadId: string, content: string, signal: AbortSignal): AsyncGenerator<AgentEvent> {
   const res = await fetch(`/api/threads/${threadId}/messages`, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
