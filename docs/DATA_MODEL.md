@@ -43,9 +43,11 @@ Connection settings, from `db.connect()`:
 
 ### Why messages are JSON blobs
 
-`messages.data` holds the exact object sent to the OpenAI Chat Completions API:
+`messages.data` holds a message in OpenAI Chat Completions format, the canonical format every adapter
+converts from (see [ARCHITECTURE.md](ARCHITECTURE.md#appllm-llm-adapters)):
 
-- **No conversion.** Rebuilding the LLM context is `[SYSTEM, *[json.loads(r.data) for r in rows]]`.
+- **No conversion in the loop.** Rebuilding the LLM context is `[SYSTEM, *[json.loads(r.data) for r in rows]]`;
+  adapters for other protocols convert on the way out.
 - **One source for display and context.** The UI renders the same rows the model sees, so there's no
   separate display table to drift out of sync.
 - **Tool calls stay structured,** rather than being flattened into text, which keeps debugging easy.
@@ -77,6 +79,14 @@ there are calls.
   }]
 }
 ```
+
+Two optional extras hold what a provider needs replayed verbatim. Adapters strip them for every other
+provider:
+
+- **`_replay`** on the message: `{"provider": "anthropic", "content": [...]}`, Claude's raw content
+  blocks (thinking, text, `tool_use`, `fallback`). Present on every assistant turn Claude wrote.
+- **`extra_content`** on a tool call: `{"google": {"thought_signature": "..."}}`, as Gemini's
+  OpenAI-compatible endpoint returns it.
 
 `function.arguments` is a **JSON-encoded string**, which is OpenAI's format. It's stored as the model
 produced it, even when it's invalid JSON.

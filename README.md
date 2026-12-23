@@ -10,7 +10,7 @@ isolation. Run it in Docker, or only on a machine you don't mind the LLM touchin
 ## Run with Docker Compose
 
 ```sh
-cp .env.example .env        # set OPENAI_API_KEY
+cp .env.example .env        # set DEFAULT_MODEL and that provider's key
 docker compose up --build   # http://127.0.0.1:8000
 docker compose --profile dev up --build   # + Vite hot reload on http://127.0.0.1:5173
 ```
@@ -19,7 +19,7 @@ docker compose --profile dev up --build   # + Vite hot reload on http://127.0.0.
 
 ```sh
 uv sync
-export OPENAI_API_KEY=...
+export OPENAI_API_KEY=...   # or DEFAULT_MODEL=anthropic/claude-opus-5-6 + ANTHROPIC_API_KEY, see .env.example
 uv run uvicorn app.main:app --reload     # API on :8000
 cd frontend && npm install && npm run dev  # UI on http://localhost:5173
 ```

@@ -1,6 +1,6 @@
 """Agent loop: LLM call -> optional tool calls -> repeat until a final answer.
 
-Model-agnostic: the LLM is a parameter (see app/llm.py for the contract)."""
+Model-agnostic: the LLM is a parameter (see app/llm/__init__.py for the contract)."""
 
 import json
 import logging
@@ -83,17 +83,21 @@ async def run(thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM) -> Asy
     history = close_dangling_tool_calls(db.get_messages(thread_id))
 
     for _ in range(MAX_ITERATIONS):
-        text, tool_calls = "", []
+        text, tool_calls, replay = "", [], None
         async for chunk in llm([SYSTEM, *history], TOOLS):
             if chunk["type"] == "text":
                 text += chunk["text"]
                 yield "message.delta", {"text": chunk["text"]}
+            elif chunk["type"] == "replay":
+                replay = chunk["replay"]
             else:
                 tool_calls = chunk["tool_calls"]
 
         assistant = {"role": "assistant", "content": text or None}
         if tool_calls:
             assistant["tool_calls"] = tool_calls
+        if replay:
+            assistant["_replay"] = replay
         db.add_message(thread_id, assistant)
         history.append(assistant)
 

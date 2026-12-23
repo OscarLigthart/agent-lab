@@ -83,7 +83,8 @@ The thread plus its full message history, oldest first:
  ]}
 ```
 
-- `messages` are returned exactly as stored, in OpenAI Chat Completions format.
+- `messages` are returned exactly as stored, in OpenAI Chat Completions format. Assistant messages
+  may carry provider replay data (`_replay`, `extra_content`), which the UI ignores.
 - A `tool` message's `content` is a JSON-encoded string holding the tool result.
 - [DATA_MODEL.md](DATA_MODEL.md#message-shapes) defines every field.
 

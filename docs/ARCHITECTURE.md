@@ -9,11 +9,12 @@ For storage, see [DATA_MODEL.md](DATA_MODEL.md).
 flowchart LR
   UI["Browser<br/>frontend/ (TS + Vite)"] -- "REST + SSE<br/>/api/*" --> API["app/main.py<br/>FastAPI"]
   API --> AGENT["app/agent.py<br/>agent loop"]
-  API -- "get_llm(model)" --> LLMS["app/llm.py<br/>LLM adapters"]
+  API -- "get_llm(model)" --> LLMS["app/llm/<br/>LLM adapters"]
   API --> DB[("app/db.py<br/>SQLite")]
   AGENT --> DB
   AGENT -- "llm(messages, tools)" --> LLMS
-  LLMS -- "chat.completions<br/>stream + tools" --> PROV["OpenAI or any<br/>compatible server"]
+  LLMS -- "chat_completions.py" --> PROV["OpenAI, Gemini,<br/>local servers"]
+  LLMS -- "anthropic_messages.py" --> CLAUDE["Anthropic"]
   AGENT -- "execute(thread_id, code)" --> SB["app/sandbox/<br/>Sandbox protocol"]
   SB --> LOCAL["local.py<br/>subprocess"]
   SB -. "M5" .-> FC["firecracker.py<br/>microVM per thread"]
@@ -23,7 +24,7 @@ The system has three boundaries, and each side knows only the interface, never t
 
 | Boundary | Interface | Lives in |
 |---|---|---|
-| Agent ↔ LLM | `llm(messages, tools)` → text chunks, then tool calls | `app/llm.py` (`LLM`) |
+| Agent ↔ LLM | `llm(messages, tools)` → text chunks, then tool calls | `app/llm/__init__.py` (`LLM`) |
 | Agent ↔ tools | `execute_code(code)` tool schema → JSON result | `app/agent.py` (`TOOLS`) |
 | Control plane ↔ sandbox | `Sandbox.execute(thread_id, code, timeout)`, `Sandbox.destroy(thread_id)` | `app/sandbox/__init__.py` |
 | Host ↔ guest | NDJSON over vsock | not built yet (M4) |
@@ -51,41 +52,58 @@ The system has three boundaries, and each side knows only the interface, never t
 Routes, request and response bodies, status codes and the SSE event stream are all documented in
 **[API.md](API.md)**.
 
-### `app/llm.py`: LLM adapters
+### `app/llm/`: LLM adapters
 
 The agent loop never imports a provider SDK. It receives an `LLM`, a plain callable type:
 
 ```python
 LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
-# llm(messages, tools) yields {"type": "text", "text"} chunks, then at most one
-# {"type": "tool_calls", "tool_calls": [...]}
+# llm(messages, tools) yields {"type": "text", "text"} chunks, then optionally one
+# {"type": "replay", "replay": {...}} and at most one {"type": "tool_calls", "tool_calls": [...]}
 ```
 
 - **Canonical format.** `messages`, `tools` and `tool_calls` use the OpenAI Chat Completions format,
-  which is also what the database stores.
-  - An adapter for an API with a different format, such as Anthropic's or Gemini's native APIs,
-    converts to and from it internally.
-  - That way, neither the loop nor the stored history changes when the provider does.
+  which is also what the database stores. Adapters for other protocols convert to and from it, so
+  neither the loop nor the stored history changes when the provider does.
+- **Replay data.** Some APIs need parts of their own output sent back verbatim. An adapter yields that
+  as a `replay` chunk, and the loop stores it on the assistant message as `_replay`. Each adapter
+  sends only the fields its API knows, so a thread can switch models at any point.
+- **One module per wire protocol,** not per provider:
+
+| Module | Protocol | Providers |
+|---|---|---|
+| `chat_completions.py` | OpenAI Chat Completions | `openai`, `local` (Ollama, vLLM, llama-server), `google` (Gemini's OpenAI-compatible endpoint) |
+| `anthropic_messages.py` | Anthropic Messages, through the `anthropic` SDK | `anthropic` |
+
 - **`get_llm(model=None)`** is the only place a model id becomes an LLM.
-  - `main.py` calls it once per run, and the result is cached per model.
-  - M3 extends it with provider prefixes such as `local/qwen3:8b`.
-- **`openai_compatible(model, base_url, api_key)`** works with any server that implements the OpenAI
-  Chat Completions API: OpenAI, Ollama, vLLM, Groq, OpenRouter and others.
-  - `base_url` and `api_key` default to the SDK's `OPENAI_BASE_URL` and `OPENAI_API_KEY`.
-  - The client is created on first use, so a missing key shows up as an SSE `error`, not a failed
-    request.
-- **`assemble_openai_stream(stream)`** turns OpenAI-style streamed chunks into contract chunks.
-  - Tool calls arrive in fragments keyed by `index`: the id and name come once, and the arguments are
-    spread across many chunks.
-  - The finished calls are emitted together once the stream ends.
-  - It's a pure function, so it's tested directly with fake chunks.
+  - Ids are `provider/model`: `openai/gpt-5-mini`, `local/qwen3:8b`, `google/gemini-3.6-flash`,
+    `anthropic/claude-opus-5-6`. `DEFAULT_MODEL` is used when none is given. An unknown provider
+    raises `ValueError`.
+  - `main.py` calls it once per run, inside the SSE stream, so a bad id or a missing key shows up as
+    an `error` event. The result is cached per model, and clients are created on first use.
+- **`chat_completions(model, base_url, api_key, gemini)`**
+  - `to_chat(messages, gemini)` whitelists the fields OpenAI knows, dropping `_replay`.
+  - Gemini 3+ rejects a replayed function call without its thought signature. The signature arrives
+    as `extra_content` on the streamed tool call, is stored there, and is sent back only to Gemini.
+    Calls written by other models get Google's `skip_thought_signature_validator` value instead.
+  - `assemble_stream(stream)` joins streamed tool-call fragments, keyed by `index`, and emits the
+    finished calls once the stream ends. It's tested directly with fake chunks.
+- **`anthropic_messages(model)`**
+  - `to_anthropic(messages)` moves the system prompt to `system`, turns tool calls into `tool_use`
+    blocks and tool results into `tool_result` blocks, and merges consecutive user-side messages
+    (parallel tool results, or a user message after them) into one turn.
+  - Claude's own turns are replayed from `_replay` unchanged, thinking blocks included. Opus 5.6
+    rejects a history whose earlier turns changed, so the conversion must stay deterministic.
+  - Requests set `effort: medium`, `max_tokens: 64000` and automatic prompt caching. For models
+    that support it, server-side fallback (`fallbacks: "default"`) re-runs a safety decline on
+    another model inside the same call. `replayable()` applies the replay rule for a mid-output
+    fallback: thinking and `tool_use` blocks before the last `fallback` block are left out.
+  - Tools run only when `stop_reason` is `tool_use`. A `refusal`, or any stop other than `end_turn`,
+    `stop_sequence` and `max_tokens`, raises, and so does `max_tokens` in the middle of a tool call.
+    The run then ends with an `error` event and the assistant turn isn't saved.
 
-To add a provider:
-
-1. Write a function that returns an `LLM`.
-2. Map its model ids in `get_llm`.
-
-Nothing else changes.
+To add a provider that speaks an existing protocol, add a `case` to `get_llm`. For a new protocol,
+add a module that returns an `LLM`, then map its prefix in `get_llm`. Nothing else changes.
 
 ### `app/agent.py`: agent loop
 
@@ -258,9 +276,13 @@ All configuration comes from environment variables. With Compose they're read fr
 
 | Variable | Default | Used by |
 |---|---|---|
-| `OPENAI_API_KEY` | none (required) | OpenAI SDK |
-| `OPENAI_MODEL` | `gpt-5-mini` | `llm.py` (`DEFAULT_MODEL`) |
-| `OPENAI_BASE_URL` | OpenAI | OpenAI SDK. Point it at any OpenAI-compatible server. |
+| `DEFAULT_MODEL` | `openai/gpt-5-mini` | `llm/__init__.py`. A `provider/model` id. |
+| `OPENAI_API_KEY` | none | OpenAI SDK, for `openai/` |
+| `OPENAI_BASE_URL` | OpenAI | OpenAI SDK, for `openai/` |
+| `ANTHROPIC_API_KEY` | none | Anthropic SDK, for `anthropic/`. Outside Docker, an `ant auth login` profile also works. |
+| `GEMINI_API_KEY` | none | `llm/__init__.py`, for `google/` |
+| `LOCAL_LLM_URL` | `http://localhost:11434/v1` | `llm/__init__.py`, for `local/` |
+| `LOCAL_LLM_KEY` | `local` | `llm/__init__.py`, for `local/` servers that check a key |
 | `MAX_ITERATIONS` | `10` | `agent.py` |
 | `EXEC_TIMEOUT` | `30` (seconds) | `agent.py` |
 | `SANDBOX_BACKEND` | `local` | `sandbox/__init__.py` |
@@ -299,7 +321,11 @@ covers:
 - the environment being stripped of secrets;
 - history repair;
 - swapping models partway through a thread;
-- assembling fragmented, interleaved tool calls from a stream;
+- assembling fragmented, interleaved tool calls from a stream, Gemini signatures included;
+- converting history for each protocol: field whitelisting, Gemini signatures, Anthropic blocks and
+  merged tool results, replay after a fallback;
+- an Anthropic tool round trip against a fake client (thinking replayed verbatim), and a refusal;
+- resolving `provider/model` ids;
 - a full HTTP/SSE round trip through `TestClient`, including `/api/me`, whitespace validation and
   title truncation.
 
@@ -308,9 +334,8 @@ Type checking for the frontend is `npm run build`, which runs `tsc` first.
 ## What changes next
 
 - **M3:** model choice.
-  - Providers (`openai`, plus `local` via `LOCAL_LLM_URL`) behind the same OpenAI-compatible
-    adapter.
-  - `GET /api/models`, the chosen model saved on each thread, and history trimming for small context
+  - Provider routing is already built (see `app/llm/`). M3 adds model discovery:
+    `GET /api/models`, the chosen model saved on each thread, and history trimming for small context
     windows.
   - A model picker in the UI and an opt-in `ollama` Compose service.
   - The agent loop keeps its shape: `run` just gets the LLM for the thread's model.

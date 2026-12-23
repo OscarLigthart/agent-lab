@@ -35,11 +35,15 @@ docker compose up --build                # full app on http://127.0.0.1:8000 (ne
   - Mark deliberate shortcuts with a `ponytail:` comment that names their limit.
 - **Respect the boundaries.** The agent loop (`app/agent.py`) never imports a provider SDK or a
   sandbox backend.
-  - Models: only through the `LLM` type and `get_llm()` in `app/llm.py`.
+  - Models: only through the `LLM` type and `get_llm()` in `app/llm/__init__.py`.
   - Execution: only through the `Sandbox` protocol in `app/sandbox/__init__.py`.
-  - A new provider means a new adapter in `app/llm.py`. Never change the loop for one.
-- **Messages are OpenAI-format JSON** in `messages.data`. Never add custom fields to them, because the
-  API rejects unknown fields. Metadata goes in its own column.
+  - `app/llm/` has one module per **wire protocol**, not per provider. A provider that speaks an
+    existing protocol (Groq, vLLM, OpenRouter) is a new `case` in `get_llm`. A new protocol is a new
+    module. Never change the loop for one.
+- **Messages are OpenAI-format JSON** in `messages.data`. The only extras are what a provider needs
+  replayed verbatim: `_replay` on assistant messages (Anthropic's raw content blocks) and
+  `extra_content` on tool calls (Gemini's thought signatures). Each adapter whitelists the fields its
+  API knows, because APIs reject unknown ones. Any other metadata goes in its own column.
 - **Change these together:**
   - An SSE event or payload: `app/agent.py` + `frontend/src/events.ts` + `docs/API.md`.
   - A route or a request/response body: `app/main.py` + `frontend/src/api.ts` + `docs/API.md`.

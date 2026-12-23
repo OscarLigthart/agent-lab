@@ -56,7 +56,10 @@ agent-lab/
 │   ├── main.py               # FastAPI app, routes, SSE, startup reconciliation, settings (env vars),
 │   │                         # serves frontend/dist in production
 │   ├── db.py                 # sqlite3 schema + query helpers (stdlib, one connection)
-│   ├── llm.py                # LLM contract, OpenAI-compatible adapter, get_llm(model) resolver
+│   ├── llm/
+│   │   ├── __init__.py       # LLM contract + get_llm("provider/model") resolver
+│   │   ├── chat_completions.py   # OpenAI protocol: OpenAI, local servers, Gemini's compatible endpoint
+│   │   └── anthropic_messages.py # Anthropic Messages protocol
 │   ├── agent.py              # tool schema + agent loop (model-agnostic)
 │   └── sandbox/
 │       ├── __init__.py       # Sandbox protocol + get_sandbox() picks backend from SANDBOX_BACKEND
@@ -209,9 +212,9 @@ answer, and the card shows everything.
   (`/v1/chat/completions` and `/v1/models`), with streaming and tool calls.
 - So a provider is just a `base_url` + `api_key` for `AsyncOpenAI`. There's no new SDK and no new
   dependency.
-- `app/llm.py` already has `openai_compatible(model, base_url, api_key)` and the `get_llm(model)`
-  resolver.
-  - This milestone teaches `get_llm` the `provider/model` ids.
+- Already built: `get_llm` resolves `provider/model` ids (`openai`, `local`, `google`, `anthropic`),
+  and `DEFAULT_MODEL` picks the default. See `docs/ARCHITECTURE.md`.
+  - This milestone adds model discovery, the per-thread choice and the UI.
   - The agent loop doesn't change.
 - **The default local server is Ollama.** `ollama pull` manages models, and it runs on CPU or GPU.
   - Use vLLM instead if you have a large GPU and need throughput. Tool calling there needs
@@ -232,13 +235,14 @@ answer, and the card shows everything.
 |---|---|---|
 | `openai` | `OPENAI_API_KEY` is set | Allowlist in `OPENAI_MODELS=gpt-5-mini,gpt-5`. OpenAI's `/v1/models` also lists hundreds of non-chat models. |
 | `local` | `LOCAL_LLM_URL` is set, for example `http://ollama:11434/v1` | Discovered live from `GET {LOCAL_LLM_URL}/models`, so whatever has been pulled shows up |
+| `anthropic` | `ANTHROPIC_API_KEY` is set | Allowlist in `ANTHROPIC_MODELS=claude-opus-5-6,claude-sonnet-5-6` |
+| `google` | `GEMINI_API_KEY` is set | Allowlist in `GEMINI_MODELS=gemini-3.6-flash` |
 
 - Model ids are namespaced as `provider/model`, for example `openai/gpt-5-mini` or
   `local/qwen3:8b`.
-- `DEFAULT_MODEL` sets the default and replaces `OPENAI_MODEL`.
-- The app works with only one of the two providers configured.
-- *ponytail:* the two providers are hard-coded by name. Switch to a `PROVIDERS` list when a third
-  shows up.
+- The app works with any one provider configured.
+- *ponytail:* providers are hard-coded by name in `get_llm`. Switch to a `PROVIDERS` list if they
+  start needing per-provider settings beyond a URL and a key.
 
 **API**
 
@@ -506,7 +510,7 @@ the profile page.
 - Settings come from env vars:
   - `OPENAI_API_KEY` and `OPENAI_MODELS`;
   - `LOCAL_LLM_URL` and `LOCAL_CONTEXT_TOKENS`;
-  - `DEFAULT_MODEL`, which replaces `OPENAI_MODEL` from M3;
+  - `DEFAULT_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODELS`, `GEMINI_API_KEY` and `GEMINI_MODELS`;
   - `SANDBOX_BACKEND`, `RUNTIME_DIR`, `MAX_ITERATIONS`, `EXEC_TIMEOUT` and `IDLE_TIMEOUT`.
 
 ## Later (explicitly not in scope)
@@ -514,8 +518,8 @@ the profile page.
 - **Persistent Python state** (variables surviving between calls): a long-lived worker in the guest
   that `exec`s into a persistent namespace, restarted on timeout, which loses its state. Combined with
   M6 snapshots, variables would then survive suspension too.
-- LLM APIs that aren't OpenAI-compatible, such as Anthropic's or Gemini's native APIs. Each would be a
-  second `llm` adapter, since the agent loop already takes the LLM as a parameter.
+- Gemini's native Interactions API. Gemini goes through its OpenAI-compatible endpoint for now; a
+  native module is worth it if that endpoint falls behind (it's marked beta).
 - Smarter context management: summarizing old turns instead of dropping them, and real tokenizers.
 - More tools, more languages, file upload/download, multiple agents, guest networking,
   distributed hosts.
