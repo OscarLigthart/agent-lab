@@ -25,13 +25,13 @@ def get_sandbox(runtime_dir: Path) -> Sandbox:
     if backend not in ("auto", "firecracker", "local"):
         raise ValueError(f"unknown SANDBOX_BACKEND: {backend!r}")
     if backend != "local":
-        from app.sandbox.firecracker import FirecrackerSandbox, unavailable
+        from agent_lab.sandbox.firecracker import FirecrackerSandbox, unavailable
 
         if not (reason := unavailable()):
             return FirecrackerSandbox(runtime_dir / "sandboxes")
         if backend == "firecracker":
             raise RuntimeError(f"SANDBOX_BACKEND=firecracker, but {reason}")
         log.warning("Firecracker unavailable (%s). Falling back to the LOCAL backend: code is NOT isolated.", reason)
-    from app.sandbox.local import LocalSandbox
+    from agent_lab.sandbox.local import LocalSandbox
 
     return LocalSandbox(runtime_dir / "local")

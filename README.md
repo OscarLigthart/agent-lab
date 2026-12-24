@@ -4,7 +4,7 @@ Chat with an LLM that can run Python in a sandbox. See [PLAN.md](PLAN.md) for th
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATA_MODEL.md](docs/DATA_MODEL.md) and [docs/API.md](docs/API.md)
 for how it works.
 
-**Status:** M1–M2 done, M3 partly, M4–M5 built (Firecracker). On Linux with `/dev/kvm`, each
+**Status:** M1–M2 and M4–M5 done, M3 partly. M6 (snapshots, idle suspension) is next. On Linux with `/dev/kvm`, each
 conversation's code runs in its own Firecracker microVM. Elsewhere, such as macOS, it falls back to
 the *local* backend: a plain subprocess with **no isolation**, so run it in Docker or only on a machine
 you don't mind the LLM touching. The settings menu shows which one you have.
@@ -27,15 +27,20 @@ Vite. `LOCAL_MODEL=llama3.1 make all` pulls a different model.
 
 ## Run natively
 
+Everything is one Python package, `agent_lab` in `src/agent_lab/`, with the UI inside it (`ui/`).
+
 ```sh
 uv sync
 export OPENAI_API_KEY=...   # or DEFAULT_MODEL=anthropic/claude-opus-5-6 + ANTHROPIC_API_KEY, see .env.example
-uv run uvicorn app.main:app --reload     # API on :8000
-cd frontend && npm install && npm run dev  # UI on http://localhost:5173
+(cd src/agent_lab/ui && npm install && npm run build)
+uv run agent-lab            # API and UI on http://127.0.0.1:8000
 ```
+
+For UI work, run `uv run uvicorn agent_lab.server:app --reload` and `npm run dev` in `src/agent_lab/ui`
+(hot reload on http://localhost:5173). `make build` builds a wheel with the UI inside, into `dist/`.
 
 ## Test
 
 ```sh
-make test      # = uv run pytest && (cd frontend && npm run build)
+make test      # = uv run pytest && (cd src/agent_lab/ui && npm run build)
 ```

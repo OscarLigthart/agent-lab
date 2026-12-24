@@ -1,6 +1,6 @@
 """Agent loop: LLM call -> optional tool calls -> repeat until a final answer.
 
-Model-agnostic: the LLM is a parameter (see app/llm/__init__.py for the contract)."""
+Model-agnostic: the LLM is a parameter (see llm/__init__.py for the contract)."""
 
 import asyncio
 import json
@@ -8,9 +8,9 @@ import logging
 import os
 from collections.abc import AsyncIterator
 
-from app import db
-from app.llm import LLM
-from app.sandbox import Sandbox
+from agent_lab import db
+from agent_lab.llm import LLM
+from agent_lab.sandbox import Sandbox
 
 log = logging.getLogger(__name__)
 

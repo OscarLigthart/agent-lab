@@ -8,9 +8,9 @@ from types import SimpleNamespace as NS
 import pytest
 from anthropic.types.beta import BetaMessage
 
-from app import agent, db, llm, main
-from app.llm import anthropic_messages, chat_completions
-from app.sandbox.local import MAX_OUTPUT, LocalSandbox
+from agent_lab import agent, db, llm, server
+from agent_lab.llm import anthropic_messages, chat_completions
+from agent_lab.sandbox.local import MAX_OUTPUT, LocalSandbox
 
 
 @pytest.fixture(autouse=True)
@@ -136,10 +136,10 @@ def test_close_dangling_tool_calls():
 
 
 def test_http_sse_round_trip(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
     llm_ = fake_llm([("c1", json.dumps({"code": "print(1)"}))], "done")
-    monkeypatch.setattr(main, "get_llm", lambda model=None, thinking=None: llm_)
-    with TestClient(main.app) as client:
+    monkeypatch.setattr(server, "get_llm", lambda model=None, thinking=None: llm_)
+    with TestClient(server.app) as client:
         assert client.get("/api/me").json()["auth"] == "dev"
         tid = client.post("/api/threads").json()["id"]
         with client.stream("POST", f"/api/threads/{tid}/messages", json={"content": "run it"}) as r:
@@ -155,8 +155,8 @@ def test_http_sse_round_trip(tmp_path, monkeypatch):
 
 
 def test_settings_apply_to_the_next_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
-    with TestClient(main.app) as client:
+    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
+    with TestClient(server.app) as client:
         settings = client.get("/api/settings").json()
         assert settings["model"] == llm.DEFAULT_MODEL and settings["max_turns"] == agent.MAX_TURNS
         assert client.put("/api/settings", json={**settings, "model": "gpt-5-mini"}).status_code == 400
@@ -168,7 +168,7 @@ def test_settings_apply_to_the_next_run(tmp_path, monkeypatch):
         assert client.get("/api/settings").json() == {**new, "sandbox": "local"}
 
         used = []
-        monkeypatch.setattr(main, "get_llm", lambda model, thinking: used.append((model, thinking)) or fake_llm(
+        monkeypatch.setattr(server, "get_llm", lambda model, thinking: used.append((model, thinking)) or fake_llm(
             [("c1", json.dumps({"code": "print(1)"}))]))
         tid = client.post("/api/threads").json()["id"]
         body = client.post(f"/api/threads/{tid}/messages", json={"content": "go"}).text
@@ -185,10 +185,10 @@ def test_list_models(monkeypatch):
 
 
 def test_title_is_first_line_truncated(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
     llm_ = fake_llm("ok")
-    monkeypatch.setattr(main, "get_llm", lambda model=None, thinking=None: llm_)
-    with TestClient(main.app) as client:
+    monkeypatch.setattr(server, "get_llm", lambda model=None, thinking=None: llm_)
+    with TestClient(server.app) as client:
         tid = client.post("/api/threads").json()["id"]
         client.post(f"/api/threads/{tid}/messages", json={"content": "x" * 80 + "\nsecond line"})
         title = client.get(f"/api/threads/{tid}").json()["title"]

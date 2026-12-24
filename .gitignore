@@ -3,6 +3,8 @@
 __pycache__/
 .pytest_cache/
 node_modules/
-frontend/dist/
+src/agent_lab/ui/dist/
+# wheels from `make build`
+/dist/
 runtime/*
 !runtime/.gitkeep

@@ -1,28 +1,28 @@
-# docker compose up --build             -> app (with built frontend) on http://127.0.0.1:8000
+# docker compose up --build             -> app (with the built UI) on http://127.0.0.1:8000
 # docker compose --profile dev up        -> also Vite with hot reload on http://127.0.0.1:5173
 services:
   api:
     build: .
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    command: ["uvicorn", "agent_lab.server:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "src"]
     env_file:
       - path: .env
         required: false
     volumes:
-      - ./app:/srv/app:ro
+      - ./src:/srv/src:ro
       - ./runtime:/srv/runtime
     ports:
       - "127.0.0.1:8000:8000"
 
-  web:
+  ui:
     profiles: [dev]
     image: node:22-slim
-    working_dir: /web
+    working_dir: /ui
     command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
     environment:
       API_URL: http://api:8000
     volumes:
-      - ./frontend:/web
-      - /web/node_modules
+      - ./src/agent_lab/ui:/ui
+      - /ui/node_modules
     ports:
       - "127.0.0.1:5173:5173"
     depends_on: [api]

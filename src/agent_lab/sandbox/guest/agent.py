@@ -22,7 +22,7 @@ from pathlib import Path
 try:
     from local import LocalSandbox  # in the guest image
 except ImportError:
-    from app.sandbox.local import LocalSandbox  # from the repo, in tests
+    from agent_lab.sandbox.local import LocalSandbox  # from the package, in tests
 
 PORT = 5000
 LIMIT = 16 * 1024 * 1024  # max line: code in, two capped streams (JSON-escaped) out

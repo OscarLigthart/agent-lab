@@ -2,7 +2,7 @@
 # make app      the app only, with the built UI
 # make stop     stop what was started here; make destroy also removes containers and image
 .DEFAULT_GOAL := help
-.PHONY: help all app ollama sandbox firecracker stop destroy logs test
+.PHONY: help all app ollama sandbox firecracker build stop destroy logs test
 
 # With /dev/kvm (Linux), the app container gets it and runs code in Firecracker VMs. Without it
 # (macOS), SANDBOX_BACKEND=auto falls back to the local backend, which is not isolated.
@@ -29,11 +29,15 @@ app: ## The app only, with the built UI, on http://127.0.0.1:8000
 
 sandbox: ## Run print('hello from the VM') once in the app image's sandbox backend
 	$(COMPOSE) build api
-	$(COMPOSE) run --rm --no-deps api python -m app.sandbox
+	$(COMPOSE) run --rm --no-deps api python -m agent_lab.sandbox
 
 firecracker: ## Build Firecracker, the guest kernel and root disk into runtime/firecracker (native runs)
 	docker build --target firecracker-assets --output runtime/firecracker .
 	@echo "Run natively with FIRECRACKER_DIR=runtime/firecracker (Linux with /dev/kvm only)"
+
+build: ## Build the UI, then the agent-lab wheel (with the UI inside) into dist/
+	cd src/agent_lab/ui && npm ci && npm run build
+	uv build --wheel
 
 # Native, not in Docker, so it can use the Mac GPU. An Ollama you started yourself is left alone.
 ollama: ## Start Ollama and pull LOCAL_MODEL (default gpt-oss:20b) if it's missing
@@ -55,5 +59,5 @@ destroy: stop ## Also remove the containers, network and built image (keeps runt
 logs: ## Follow the container logs
 	$(COMPOSE) --profile dev logs -f
 
-test: ## Backend tests, then the frontend type-check and build
-	uv run pytest && (cd frontend && npm run build)
+test: ## Backend tests, then the UI type-check and build
+	uv run pytest && (cd src/agent_lab/ui && npm run build)
