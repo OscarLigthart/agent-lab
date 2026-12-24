@@ -1,8 +1,8 @@
-FROM node:22-slim AS web
-WORKDIR /web
-COPY frontend/package.json frontend/package-lock.json ./
+FROM node:22-slim AS ui
+WORKDIR /ui
+COPY src/agent_lab/ui/package.json src/agent_lab/ui/package-lock.json ./
 RUN npm ci
-COPY frontend/ ./
+COPY src/agent_lab/ui/ ./
 RUN npm run build
 
 # ---- Firecracker assets: the VMM, a guest kernel and the guest root disk (SANDBOX_BACKEND=firecracker).
@@ -32,8 +32,8 @@ RUN set -eu; \
 # What each VM boots: Python and the guest agent, mounted read-only and shared by every VM.
 FROM debian:trixie-slim AS guest-rootfs
 RUN apt-get update && apt-get install -y --no-install-recommends python3 tini e2fsprogs && rm -rf /var/lib/apt/lists/*
-COPY app/sandbox/local.py guest/agent.py /opt/agent/
-COPY --chmod=755 guest/init /sbin/agent-init
+COPY src/agent_lab/sandbox/local.py src/agent_lab/sandbox/guest/agent.py /opt/agent/
+COPY --chmod=755 src/agent_lab/sandbox/guest/init /sbin/agent-init
 RUN mkdir /workspace
 
 # mkfs.ext4 -d builds the disk image from a directory: no loop device, no privileges.
@@ -54,11 +54,14 @@ WORKDIR /srv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY --from=firecracker-assets / /opt/firecracker/
-COPY app/ app/
-COPY --from=web /web/dist frontend/dist
+COPY src/ src/
+RUN uv sync --frozen --no-dev
+# Outside src/, so Compose's source mount (for hot reload) doesn't hide it.
+COPY --from=ui /ui/dist /srv/ui-dist
 # Under the local backend, model-written code runs as this user: keep it unprivileged.
 RUN useradd --uid 1000 --create-home app
 USER app
-ENV PATH="/srv/.venv/bin:$PATH" RUNTIME_DIR=/srv/runtime
+ENV PATH="/srv/.venv/bin:$PATH" RUNTIME_DIR=/srv/runtime UI_DIST=/srv/ui-dist
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# 0.0.0.0 inside the container; Compose publishes it on 127.0.0.1 only.
+CMD ["uvicorn", "agent_lab.server:app", "--host", "0.0.0.0", "--port", "8000"]

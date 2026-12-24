@@ -42,50 +42,43 @@ and each conversation's code runs in its own Firecracker microVM.
 
 ## Repository structure
 
+Everything that runs is one Python package, `agent_lab`, which ships its UI.
+
 ```
 agent-lab/
-├── PLAN.md
-├── README.md
+├── PLAN.md, README.md, AGENTS.md
 ├── docs/                     # ARCHITECTURE.md, DATA_MODEL.md, API.md: what's built, kept current
-├── pyproject.toml, uv.lock   # deps (uv); dev group: pytest
-├── Dockerfile                # web (vite build) → app (python + dist); M4 adds rootfs stages
-├── docker-compose.yml        # api (+ /dev/kvm from M5); `--profile dev` adds the Vite dev server;
-│                             # `--profile local-llm` adds Ollama (M3)
-├── .env.example
-├── app/
-│   ├── main.py               # FastAPI app, routes, SSE, startup reconciliation, settings (env vars),
-│   │                         # serves frontend/dist in production
+├── pyproject.toml, uv.lock   # the agent-lab package (hatchling), `agent-lab` command; dev group: pytest
+├── Dockerfile                # ui (vite build) → Firecracker assets + guest rootfs → app
+├── docker-compose.yml        # api; `--profile dev` adds the Vite dev server (ui)
+├── compose.kvm.yml           # passes /dev/kvm to api where it exists
+├── Makefile, .env.example
+├── src/agent_lab/
+│   ├── __main__.py           # `agent-lab`: uvicorn on 127.0.0.1:8000
+│   ├── server.py             # FastAPI app, routes, SSE, settings; serves ui/dist
 │   ├── db.py                 # sqlite3 schema + query helpers (stdlib, one connection)
+│   ├── agent.py              # tool schema + agent loop (model-agnostic)
 │   ├── llm/
-│   │   ├── __init__.py       # LLM contract + get_llm("provider/model") resolver
+│   │   ├── __init__.py       # LLM contract + get_llm("provider/model", thinking) resolver
 │   │   ├── chat_completions.py   # OpenAI protocol: OpenAI, local servers, Gemini's compatible endpoint
 │   │   └── anthropic_messages.py # Anthropic Messages protocol
-│   ├── agent.py              # tool schema + agent loop (model-agnostic)
-│   └── sandbox/
-│       ├── __init__.py       # Sandbox protocol + get_sandbox() picks backend from SANDBOX_BACKEND
-│       ├── local.py          # subprocess on the host: dev/macOS only, NOT isolated
-│       └── firecracker.py    # VM lifecycle, Firecracker API over UDS, vsock client, snapshots
-├── guest/
-│   ├── agent.py              # guest agent: listens on vsock (or a unix socket for tests)
-│   └── agent.service         # systemd unit
-├── frontend/                 # `npm create vite@latest frontend -- --template vanilla-ts`
-│   ├── package.json          # devDependencies only: vite, typescript
-│   ├── tsconfig.json         # strict: true
-│   ├── vite.config.ts        # dev proxy: /api → http://127.0.0.1:8000
-│   ├── index.html
-│   └── src/
-│       ├── main.ts           # thread list, message list, tool cards, input
-│       ├── api.ts            # REST calls + SSE stream reader (fetch + ReadableStream)
-│       └── events.ts         # TS types for SSE events, mirroring the backend by hand
-├── scripts/
-│   └── install-firecracker.sh   # firecracker + jailer binaries, guest kernel
+│   ├── sandbox/
+│   │   ├── __init__.py       # Sandbox protocol + get_sandbox() picks the backend (SANDBOX_BACKEND)
+│   │   ├── __main__.py       # `python -m agent_lab.sandbox`: which backend, and a test run
+│   │   ├── local.py          # subprocess on the host: NOT isolated
+│   │   ├── firecracker.py    # VM lifecycle, vsock client; snapshots in M6
+│   │   └── guest/            # runs inside each VM: agent.py (vsock NDJSON server) + init (PID 1)
+│   └── ui/                   # Vite + strict TypeScript; dist/ is built, gitignored, packed in the wheel
+│       ├── package.json      # marked + DOMPurify (Markdown answers); dev: vite, typescript
+│       ├── index.html, vite.config.ts, tsconfig.json
+│       └── src/              # main.ts, api.ts, events.ts, style.css
 ├── tests/
 │   ├── test_agent.py         # loop with a fake LLM, local sandbox, HTTP/SSE round trip
-│   └── test_guest.py         # guest agent over a unix socket
+│   └── test_sandbox.py       # guest agent over a unix socket; real VMs where KVM exists
 └── runtime/                  # gitignored
-    ├── vmlinux, rootfs.ext4  # built artifacts
+    ├── firecracker/          # `make firecracker`: firecracker, vmlinux, rootfs.ext4
     ├── base/                 # base snapshot (M6)
-    ├── sandboxes/<id>/       # per-VM dir: rootfs clone, api.sock, v.sock, pid, snapshot
+    ├── sandboxes/<id>/       # per-VM dir: workspace.ext4, vm.json, v.sock, pid, console.log
     └── agent-lab.db
 ```
 
@@ -143,7 +136,7 @@ Only one run per thread at a time. A second POST while a run is in flight gets `
 in-memory set.
 
 The frontend uses `fetch()` and reads `response.body`. `EventSource` only supports GET.
-`frontend/src/events.ts` defines these events as a discriminated union on `event`. Any change to an
+`src/agent_lab/ui/src/events.ts` defines these events as a discriminated union on `event`. Any change to an
 event's payload must be made on both sides. If drift becomes a problem, generate the types from
 FastAPI's OpenAPI schema.
 
@@ -157,11 +150,11 @@ FastAPI's OpenAPI schema.
 - `agent.py`: `stream_chat(messages)` wraps `openai.AsyncOpenAI().chat.completions.create(stream=True)`.
   The model is set by the `OPENAI_MODEL` env var.
 - `main.py`: routes above (no sandbox routes yet), `StreamingResponse` for SSE, and serving
-  `frontend/dist` when it exists.
-- `frontend/`: scaffold with Vite `vanilla-ts` and delete the demo files. `api.ts` parses the SSE
+  `src/agent_lab/ui/dist` when it exists.
+- `src/agent_lab/ui/`: scaffold with Vite `vanilla-ts` and delete the demo files. `api.ts` parses the SSE
   stream into typed events. `main.ts` renders the thread list, the message list and the input box,
   and shows `message.delta` text as it arrives.
-- Dev: run `uvicorn app.main:app --reload` and `npm run dev` side by side, then open the Vite URL.
+- Dev: run `uvicorn agent_lab.server:app --reload` and `npm run dev` side by side, then open the Vite URL.
   Vite forwards `/api` to FastAPI, so CORS never comes up.
   - Check that SSE comes through the proxy unbuffered. If it doesn't, set the
     `X-Accel-Buffering: no` and `Cache-Control: no-cache` headers on the response.
@@ -396,7 +389,7 @@ prompt longer than its configured context length (the default is small).
 - Wire it in with `SANDBOX_BACKEND=firecracker`. The agent code doesn't change.
 
 **Done (M4 and M5).** Built: `guest/agent.py` and `guest/init`, the rootfs and asset stages in the
-`Dockerfile`, `app/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the default: Firecracker where it
+`Dockerfile`, `src/agent_lab/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the default: Firecracker where it
 can run, else local with a warning), `python -m app.sandbox` for the by-hand boot, `compose.kvm.yml`,
 and the `firecracker` CI job, which boots real VMs on a GitHub Linux runner and checks both **Done
 when**s. Development is on macOS, which can't run Firecracker, so that job is where VMs boot.

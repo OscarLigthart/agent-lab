@@ -1,4 +1,4 @@
-// Mirrors the backend by hand (app/agent.py, app/db.py). Change both sides together.
+// Mirrors the backend by hand (agent_lab/agent.py, agent_lab/db.py). Change both sides together.
 
 export interface Thread {
   id: string;

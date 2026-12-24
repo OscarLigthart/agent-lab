@@ -6,9 +6,9 @@ State lives in three places:
 |---|---|---|
 | SQLite (`RUNTIME_DIR/agent-lab.db`) | Threads and messages: the source of truth | yes |
 | Filesystem (`RUNTIME_DIR/local/<thread_id>/`) | Each thread's sandbox working directory | yes |
-| Process memory (`main.running`) | Thread ids with an agent run in flight | no |
+| Process memory (`server.running`) | Thread ids with an agent run in flight | no |
 
-All of it is implemented in `app/db.py` and `app/sandbox/local.py`. For how it's used, see
+All of it is implemented in `src/agent_lab/db.py` and `src/agent_lab/sandbox/local.py`. For how it's used, see
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## SQLite schema
@@ -202,14 +202,14 @@ runtime/
 
 ## In-memory state
 
-`main.running: set[str]` holds the thread ids that currently have a run in flight.
+`server.running: set[str]` holds the thread ids that currently have a run in flight.
 
 - A thread is added before the stream starts and removed in the stream's `finally`.
 - It's per-process, which is why the app must run as a single uvicorn worker.
 
 ## Frontend types
 
-`frontend/src/events.ts` mirrors these shapes: `Thread`, `Settings`, `Message` (a union by `role`),
+`src/agent_lab/ui/src/events.ts` mirrors these shapes: `Thread`, `Settings`, `Message` (a union by `role`),
 `ToolCall`, `ToolResult` and `AgentEvent`. They're kept in sync by hand. Change both sides together.
 
 ## Planned

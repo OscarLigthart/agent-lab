@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from app import sandbox as sandbox_pkg
-from app.sandbox import firecracker
-from app.sandbox.local import MAX_OUTPUT
-from guest import agent as guest
+from agent_lab import sandbox as sandbox_pkg
+from agent_lab.sandbox import firecracker
+from agent_lab.sandbox.local import MAX_OUTPUT
+from agent_lab.sandbox.guest import agent as guest
 
 
 def with_guest(tmp_path, *requests):

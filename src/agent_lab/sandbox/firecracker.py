@@ -70,7 +70,7 @@ class FirecrackerSandbox:
         _kill_stale(self.root)
 
     async def execute(self, thread_id: str, code: str, timeout: float) -> dict:
-        # One run per thread at a time (main.running), so two boots of the same thread can't race.
+        # One run per thread at a time (server.running), so two boots of the same thread can't race.
         vm = self.vms.get(thread_id) or await self._boot(thread_id)
         async with vm.lock:
             try:

@@ -55,8 +55,8 @@ async def list_models() -> list[str]:
 def get_llm(model: str | None = None, thinking: str = "medium") -> LLM:
     """Model ids are `provider/model`, e.g. `anthropic/claude-opus-5-6` or `local/qwen3:8b`.
     thinking (off, low, medium or high) is how hard it thinks; each adapter maps it to its API."""
-    from app.llm.anthropic_messages import anthropic_messages
-    from app.llm.chat_completions import chat_completions
+    from agent_lab.llm.anthropic_messages import anthropic_messages
+    from agent_lab.llm.chat_completions import chat_completions
 
     provider, _, name = (model or DEFAULT_MODEL).partition("/")
     match provider if name else None:

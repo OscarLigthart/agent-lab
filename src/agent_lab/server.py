@@ -1,4 +1,4 @@
-"""HTTP API + SSE. Run: uvicorn app.main:app"""
+"""HTTP API + SSE, and the built UI. Run: agent-lab (or uvicorn agent_lab.server:app)"""
 
 import json
 import logging
@@ -12,14 +12,16 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import agent, db
-from app.llm import DEFAULT_MODEL, get_llm, list_models
-from app.sandbox import Sandbox, get_sandbox
+from agent_lab import agent, db
+from agent_lab.llm import DEFAULT_MODEL, get_llm, list_models
+from agent_lab.sandbox import Sandbox, get_sandbox
 
 log = logging.getLogger(__name__)
 
 RUNTIME_DIR = Path(os.environ.get("RUNTIME_DIR", "runtime"))
-DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+# The built UI ships inside the package. UI_DIST overrides it: the Docker image keeps its copy outside the
+# source tree, so Compose can mount the source for hot reload without hiding the UI.
+DIST = Path(os.environ.get("UI_DIST") or Path(__file__).resolve().parent / "ui" / "dist")
 
 sandbox: Sandbox
 running: set[str] = set()  # threads with an agent run in flight
@@ -145,4 +147,4 @@ async def send_message(thread_id: str, body: NewMessage):
 
 
 if DIST.is_dir():
-    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="ui")

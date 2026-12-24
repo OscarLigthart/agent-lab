@@ -27,15 +27,20 @@ Vite. `LOCAL_MODEL=llama3.1 make all` pulls a different model.
 
 ## Run natively
 
+Everything is one Python package, `agent_lab` in `src/agent_lab/`, with the UI inside it (`ui/`).
+
 ```sh
 uv sync
 export OPENAI_API_KEY=...   # or DEFAULT_MODEL=anthropic/claude-opus-5-6 + ANTHROPIC_API_KEY, see .env.example
-uv run uvicorn app.main:app --reload     # API on :8000
-cd frontend && npm install && npm run dev  # UI on http://localhost:5173
+(cd src/agent_lab/ui && npm install && npm run build)
+uv run agent-lab            # API and UI on http://127.0.0.1:8000
 ```
+
+For UI work, run `uv run uvicorn agent_lab.server:app --reload` and `npm run dev` in `src/agent_lab/ui`
+(hot reload on http://localhost:5173). `make build` builds a wheel with the UI inside, into `dist/`.
 
 ## Test
 
 ```sh
-make test      # = uv run pytest && (cd frontend && npm run build)
+make test      # = uv run pytest && (cd src/agent_lab/ui && npm run build)
 ```

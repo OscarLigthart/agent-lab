@@ -1,5 +1,5 @@
 {
-  "name": "agent-lab-frontend",
+  "name": "agent-lab-ui",
   "private": true,
   "type": "module",
   "scripts": {

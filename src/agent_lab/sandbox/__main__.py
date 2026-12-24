@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from app.sandbox import get_sandbox
+from agent_lab.sandbox import get_sandbox
 
 
 async def main(code: str) -> None:
