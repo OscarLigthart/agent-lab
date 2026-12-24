@@ -15,6 +15,7 @@ Firecracker's `CONNECT <port>` handshake, so the host's real client can talk to 
 import argparse
 import asyncio
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -43,6 +44,10 @@ def handler(root: Path, handshake: bool = False):
                         reply = {"type": "pong"}
                     elif req["type"] == "execute":
                         reply = {"type": "result", **await sandbox.execute("workspace", req["code"], req["timeout"])}
+                        # Flush the guest's page cache to the workspace disk before answering: the
+                        # host kills VMs without a shutdown, and ext4 would otherwise lose up to 5 s
+                        # of writes. ponytail: a process the code left running can still write after.
+                        await asyncio.to_thread(os.sync)
                     else:
                         reply = {"type": "error", "error": f"unknown request type {req['type']!r}"}
                 except (ValueError, KeyError, TypeError) as e:

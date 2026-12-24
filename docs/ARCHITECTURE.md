@@ -245,6 +245,8 @@ check that Firecracker works on a machine.
 - Execution **is** the local backend: the image copies `app/sandbox/local.py` next to the agent, which
   runs it in `/workspace`. So caps, timeout, process-group kill and the stripped environment are the
   same code in both backends.
+- After each execution it runs `os.sync()` before replying. The host kills VMs without a shutdown,
+  and the guest's ext4 would otherwise lose writes still in its page cache (up to 5 s of them).
 - `--unix PATH` listens on a Unix socket and also answers Firecracker's `CONNECT` handshake, so tests
   can run the host's real `call()` against it without KVM.
 
