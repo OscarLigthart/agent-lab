@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator
 from anthropic import AsyncAnthropic
 
 MAX_TOKENS = 64_000
-EFFORT = "medium"  # the default on Opus 5.6; set explicitly so it doesn't drift with the model
 # On a safety decline the API re-runs the request on a fallback model it picks, inside the same call.
 FALLBACK_MODELS = {
     "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
@@ -59,7 +58,11 @@ def replayable(content: list[dict]) -> list[dict]:
     return [b for i, b in enumerate(content) if i >= cut or b["type"] not in drop]
 
 
-def anthropic_messages(model: str):
+def anthropic_messages(model: str, thinking: str = "medium"):
+    # Effort is set explicitly so it doesn't drift with the model's default. Thinking can't be turned
+    # off on current Claude models, so "off" is the lowest effort.
+    effort = "low" if thinking == "off" else thinking
+
     @functools.cache
     def client() -> AsyncAnthropic:  # reads ANTHROPIC_API_KEY or an `ant auth login` profile
         return AsyncAnthropic()
@@ -76,12 +79,16 @@ def anthropic_messages(model: str):
             messages=history,
             tools=[{"name": t["function"]["name"], "description": t["function"]["description"],
                     "input_schema": t["function"]["parameters"]} for t in tools],
-            output_config={"effort": EFFORT},
+            output_config={"effort": effort},
+            thinking={"type": "adaptive", "display": "summarized"},  # default "omitted" streams empty thinking
             cache_control={"type": "ephemeral"},  # the loop resends the whole history every turn
             **fallback,
         ) as stream:
-            async for text in stream.text_stream:
-                yield {"type": "text", "text": text}
+            async for event in stream:
+                if event.type == "content_block_delta" and event.delta.type == "text_delta":
+                    yield {"type": "text", "text": event.delta.text}
+                elif event.type == "content_block_delta" and event.delta.type == "thinking_delta" and event.delta.thinking:
+                    yield {"type": "reasoning", "text": event.delta.thinking}
             final = await stream.get_final_message()
 
         content = replayable(final.to_dict(mode="json")["content"])

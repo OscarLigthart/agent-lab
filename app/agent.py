@@ -89,19 +89,22 @@ async def run(
     calls_left = max_tool_calls
 
     for _ in range(max_turns):
-        text, tool_calls, replay = "", [], None
+        text, reasoning, tool_calls, replay = "", "", [], None
         try:
             async for chunk in llm([SYSTEM, *history], TOOLS):
                 if chunk["type"] == "text":
                     text += chunk["text"]
                     yield "message.delta", {"text": chunk["text"]}
+                elif chunk["type"] == "reasoning":
+                    reasoning += chunk["text"]
+                    yield "reasoning.delta", {"text": chunk["text"]}
                 elif chunk["type"] == "replay":
                     replay = chunk["replay"]
                 else:
                     tool_calls = chunk["tool_calls"]
         except asyncio.CancelledError:  # stopped (client disconnected): keep the text already shown
             if text:
-                db.add_message(thread_id, {"role": "assistant", "content": text})
+                db.add_message(thread_id, {"role": "assistant", "content": text}, reasoning or None)
             raise
 
         assistant = {"role": "assistant", "content": text or None}
@@ -109,7 +112,7 @@ async def run(
             assistant["tool_calls"] = tool_calls
         if replay:
             assistant["_replay"] = replay
-        db.add_message(thread_id, assistant)
+        db.add_message(thread_id, assistant, reasoning or None)  # own column: never replayed to a model
         history.append(assistant)
 
         if not tool_calls:

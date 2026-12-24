@@ -30,3 +30,30 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  # GitHub's Linux runners have KVM, so this job boots real Firecracker VMs.
+  firecracker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the runner user open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build Firecracker, the guest kernel and root disk
+        run: docker build --target firecracker-assets --output runtime/firecracker .
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - name: Boot VMs from the test suite
+        run: uv run pytest tests/test_sandbox.py -v
+        env:
+          FIRECRACKER_DIR: runtime/firecracker
+          REQUIRE_FIRECRACKER: "1"  # fail, don't skip, if Firecracker can't run
+      - name: Boot one from the app image, as Compose runs it
+        run: |
+          docker build -t agent-lab .
+          docker run --rm --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" \
+            -e SANDBOX_BACKEND=firecracker agent-lab python -m app.sandbox

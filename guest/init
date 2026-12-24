@@ -1,0 +1,17 @@
+#!/bin/sh
+# PID 1 in the VM (kernel arg init=/sbin/agent-init). No systemd: mount what Python needs, then run
+# the agent under tini, which reaps orphaned processes. If the agent exits, the kernel panics and
+# Firecracker exits (panic=1 reboot=k), which the host sees as a dead VM.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin  # the kernel starts PID 1 with almost no environment
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs tmp /tmp
+mountpoint -q /dev || mount -t devtmpfs dev /dev
+
+# The root disk is shared by every VM and read-only. /dev/vdb is this conversation's own disk:
+# formatted on first boot, kept when the VM is restarted.
+blkid /dev/vdb >/dev/null 2>&1 || mkfs.ext4 -q /dev/vdb
+mount /dev/vdb /workspace
+
+export PYTHONDONTWRITEBYTECODE=1
+exec /usr/bin/tini -- /usr/bin/python3 /opt/agent/agent.py

@@ -73,22 +73,31 @@ Model ids that can be used right now, as `provider/model` strings:
 App-wide settings that apply to every run:
 
 ```json
-{"model": "local/qwen3:8b", "max_turns": 10, "max_tool_calls": 20}
+{"model": "local/qwen3:8b", "max_turns": 10, "max_tool_calls": 20, "thinking": "medium", "sandbox": "firecracker"}
 ```
+
+- `sandbox`: read-only, `"firecracker"` or `"local"`: the backend picked at startup (see
+  `SANDBOX_BACKEND`). The UI warns when it's `local`, because that runs code without isolation.
 
 - `model`: the model used for each run.
 - `max_turns`: the most model calls in one run. When it's reached, the run ends with an `error` event.
 - `max_tool_calls`: the most code executions in one run. Calls beyond that aren't run; each gets a
   `{"error": "tool call limit reached …"}` result, so the model can still answer.
+- `thinking`: how hard the model thinks: `"off"`, `"low"`, `"medium"` or `"high"`. Chat Completions
+  models get it as `reasoning_effort` ("off" is `none`, or `minimal` on OpenAI). Claude gets it as
+  `effort`; its thinking can't be turned off, so "off" means `low`.
 
-Until something is saved, the values come from `DEFAULT_MODEL`, `MAX_TURNS` and `MAX_TOOL_CALLS`.
+Until something is saved, the values come from `DEFAULT_MODEL`, `MAX_TURNS` and `MAX_TOOL_CALLS`,
+and `thinking` is `"medium"`.
 
 ### `PUT /api/settings` → `200` | `400` | `422`
 
-Replaces the settings. The body has the same shape as the `GET` response, with every field required,
-and the saved settings are returned.
+Replaces the settings. The body has the same shape as the `GET` response, with every field but
+`sandbox` and `thinking` required (`sandbox` is ignored; `thinking` defaults to `"medium"`), and the
+saved settings are returned.
 
-- `422`: `max_turns` is outside 1–100, or `max_tool_calls` is outside 0–500.
+- `422`: `max_turns` is outside 1–100, `max_tool_calls` is outside 0–500, or `thinking` isn't one
+  of its four values.
 - `400`: the model has an unknown provider or no name, or its provider needs a key that isn't set
   (Google). The model doesn't have to appear in `GET /api/models`.
 
@@ -124,8 +133,10 @@ The thread plus its full message history, oldest first:
  ]}
 ```
 
-- `messages` are returned exactly as stored, in OpenAI Chat Completions format. Assistant messages
-  may carry provider replay data (`_replay`, `extra_content`), which the UI ignores.
+- `messages` are returned as stored, in OpenAI Chat Completions format. Assistant messages may carry
+  provider replay data (`_replay`, `extra_content`), which the UI ignores, and `reasoning` (the
+  model's thinking, from its own column), which the UI shows. Every message also carries its
+  `created_at` (ISO 8601, from its own column), so the UI can time the steps after a reload.
 - A `tool` message's `content` is a JSON-encoded string holding the tool result.
 - [DATA_MODEL.md](DATA_MODEL.md#message-shapes) defines every field.
 
@@ -185,6 +196,7 @@ The browser's `EventSource` can't send a POST, so the UI reads the stream with `
 
 | Event | Data | Sent |
 |---|---|---|
+| `reasoning.delta` | `{"text"}` | For each chunk of the model's thinking, when the model shares it (qwen3 on Ollama; Claude, as a summary). Concatenate them. Comes before that turn's text and tool calls. |
 | `message.delta` | `{"text"}` | For each chunk of assistant text. Concatenate them. |
 | `tool.started` | `{"call_id", "code"}` | Before a tool runs. For an invalid call, `code` is the raw argument string. |
 | `tool.completed` | `{"call_id", "stdout", "stderr", "exit_code", "duration_ms", "truncated", "timed_out"}`, or `{"call_id", "error"}` | After the tool runs. `error` means the code never ran. |
@@ -193,8 +205,8 @@ The browser's `EventSource` can't send a POST, so the UI reads the stream with `
 
 **Ordering:**
 
-- Zero or more `message.delta`, then zero or more `tool.started` → `tool.completed` pairs, repeated
-  once per agent iteration.
+- Zero or more `reasoning.delta`, then zero or more `message.delta`, then zero or more
+  `tool.started` → `tool.completed` pairs, repeated once per agent turn.
 - Exactly one terminal event ends the stream.
 
 A typical run:
@@ -231,6 +243,6 @@ routes, which never reach the server:
 | Milestone | Change |
 |---|---|
 | M3 | `POST …/messages` accepts an optional `model` that overrides the setting for that thread, and responses include `threads.model` and each message's `model`. |
-| M5 | `GET` and `DELETE /api/threads/{id}/sandbox`, and a `sandbox.status` event |
+| M6 | `GET` and `DELETE /api/threads/{id}/sandbox`, and a `sandbox.status` event |
 | M7 | A `tool.output` event that streams stdout and stderr while code runs |
 | M8 | `POST /api/auth/login` and `POST /api/auth/logout`. Session cookies. `GET /api/me` returns `401` when logged out. Every thread route is limited to the caller's own threads. |

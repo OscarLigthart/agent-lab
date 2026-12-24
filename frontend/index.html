@@ -53,7 +53,14 @@
           <label>Max turns <input name="max_turns" type="number" min="1" max="100" required></label>
           <label>Max tool calls <input name="max_tool_calls" type="number" min="0" max="500" required></label>
         </div>
+        <label>Thinking
+          <select name="thinking">
+            <option value="off">Off</option><option value="low">Low</option>
+            <option value="medium">Medium</option><option value="high">High</option>
+          </select>
+        </label>
         <p class="hint">Limits are per message. Changes apply from the next message.</p>
+        <p class="sandbox-note"></p>
         <p class="settings-error" role="alert" hidden></p>
       </form>
     </div>

@@ -38,7 +38,9 @@ same two checks on every PR and on pushes to `main`.
 - **Respect the boundaries.** The agent loop (`app/agent.py`) never imports a provider SDK or a
   sandbox backend.
   - Models: only through the `LLM` type and `get_llm()` in `app/llm/__init__.py`.
-  - Execution: only through the `Sandbox` protocol in `app/sandbox/__init__.py`.
+  - Execution: only through the `Sandbox` protocol in `app/sandbox/__init__.py`. The host ↔ guest
+    protocol (NDJSON over vsock) lives in `guest/agent.py` and `firecracker.call()`: change both
+    together.
   - `app/llm/` has one module per **wire protocol**, not per provider. A provider that speaks an
     existing protocol (Groq, vLLM, OpenRouter) is a new `case` in `get_llm`. A new protocol is a new
     module. Never change the loop for one.
@@ -52,7 +54,8 @@ same two checks on every PR and on pushes to `main`.
   - The schema: `app/db.py`, with an `ALTER TABLE` guarded by `PRAGMA table_info` (there's no
     migration tool), + `docs/DATA_MODEL.md`.
   - An env var: `.env.example` + the configuration table in `docs/ARCHITECTURE.md`.
-- **Tests:** add to `tests/test_agent.py`.
+- **Tests:** add to `tests/test_agent.py`, or `tests/test_sandbox.py` for the guest agent and
+  sandbox backends.
   - Fake the LLM by passing any `async def fake(messages, tools)` as `llm` to `agent.run`. For HTTP
     tests, monkeypatch `main.get_llm` instead.
   - Use an in-memory database and a temporary directory.
@@ -74,5 +77,9 @@ same two checks on every PR and on pushes to `main`.
 - The Vite dev server listens on `localhost`, which may be IPv6 only. Use `http://localhost:5173`, not
   `127.0.0.1`.
 - Run a single uvicorn worker only. The one-run-per-thread guard (`main.running`) lives in memory.
-- From M4 on (Firecracker), you need Linux with `/dev/kvm`. M1–M3 run on macOS.
+- Firecracker needs Linux with `/dev/kvm`. On macOS the app falls back to the local backend, and the
+  KVM tests in `tests/test_sandbox.py` skip; CI's `firecracker` job is where VMs actually boot. Run
+  `python -m app.sandbox` (or `make sandbox`) to see which backend a machine gets.
+- The guest image copies `app/sandbox/local.py` and `guest/agent.py`, which must stay stdlib-only
+  and run on the guest's Python (Debian trixie: 3.13). Rebuild the image after changing them.
 - After a schema change, an old `runtime/agent-lab.db` needs the `ALTER` guard, or you can delete it.

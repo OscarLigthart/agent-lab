@@ -1,0 +1,6 @@
+# Added by `make` when this machine has /dev/kvm, so the app can boot Firecracker VMs.
+# By hand: docker compose -f docker-compose.yml -f compose.kvm.yml up, with KVM_GID=$(stat -c %g /dev/kvm).
+services:
+  api:
+    devices: [/dev/kvm]
+    group_add: ["${KVM_GID}"]  # the app runs as uid 1000; /dev/kvm usually belongs to group kvm
