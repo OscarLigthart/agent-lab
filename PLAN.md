@@ -27,6 +27,7 @@ and each conversation's code runs in its own Firecracker microVM.
 | 4. Integration ✅ | M5 | Each conversation gets its own VM, driven from the browser |
 | 5. Optimization + hardening | M6, M7 | Snapshots, idle suspension, jailer, streamed output |
 | 6. Users | M8 | Login, sessions and per-user threads, replacing the dev profile |
+| 7. Tools | M9, M10 | More built-in tools beside `execute_code`, then tools from MCP servers, all in core |
 
 ## Changes from the original proposal
 
@@ -42,39 +43,36 @@ and each conversation's code runs in its own Firecracker microVM.
 
 ## Repository structure
 
-Everything that runs is one Python package, `agent_lab`, which ships its UI.
+A uv workspace with two packages and one lockfile. **Core** is the agent library: no web framework,
+no database. **Server** is the app built on it: the API, persistence and the UI. Tools and MCP (M9,
+M10) go in core, so any app built on it gets them.
 
 ```
 agent-lab/
 ├── PLAN.md, README.md, AGENTS.md
 ├── docs/                     # ARCHITECTURE.md, DATA_MODEL.md, API.md: what's built, kept current
-├── pyproject.toml, uv.lock   # the agent-lab package (hatchling), `agent-lab` command; dev group: pytest
+├── pyproject.toml, uv.lock   # the workspace (members = packages/*); dev group: pytest
 ├── Dockerfile                # ui (vite build) → Firecracker assets + guest rootfs → app
 ├── docker-compose.yml        # api; `--profile dev` adds the Vite dev server (ui)
 ├── compose.kvm.yml           # passes /dev/kvm to api where it exists
 ├── Makefile, .env.example
-├── src/agent_lab/
-│   ├── __main__.py           # `agent-lab`: uvicorn on 127.0.0.1:8000
-│   ├── server.py             # FastAPI app, routes, SSE, settings; serves ui/dist
-│   ├── db.py                 # sqlite3 schema + query helpers (stdlib, one connection)
-│   ├── agent.py              # tool schema + agent loop (model-agnostic)
-│   ├── llm/
-│   │   ├── __init__.py       # LLM contract + get_llm("provider/model", thinking) resolver
-│   │   ├── chat_completions.py   # OpenAI protocol: OpenAI, local servers, Gemini's compatible endpoint
-│   │   └── anthropic_messages.py # Anthropic Messages protocol
-│   ├── sandbox/
-│   │   ├── __init__.py       # Sandbox protocol + get_sandbox() picks the backend (SANDBOX_BACKEND)
-│   │   ├── __main__.py       # `python -m agent_lab.sandbox`: which backend, and a test run
-│   │   ├── local.py          # subprocess on the host: NOT isolated
-│   │   ├── firecracker.py    # VM lifecycle, vsock client; snapshots in M6
-│   │   └── guest/            # runs inside each VM: agent.py (vsock NDJSON server) + init (PID 1)
-│   └── ui/                   # Vite + strict TypeScript; dist/ is built, gitignored, packed in the wheel
-│       ├── package.json      # marked + DOMPurify (Markdown answers); dev: vite, typescript
-│       ├── index.html, vite.config.ts, tsconfig.json
-│       └── src/              # main.ts, api.ts, events.ts, style.css
-├── tests/
-│   ├── test_agent.py         # loop with a fake LLM, local sandbox, HTTP/SSE round trip
-│   └── test_sandbox.py       # guest agent over a unix socket; real VMs where KVM exists
+├── packages/
+│   ├── core/                 # agent-lab-core, import agent_lab: openai, anthropic (mcp in M10)
+│   │   ├── src/agent_lab/
+│   │   │   ├── agent.py      # the loop: run(thread_id, history, sandbox, llm, save) → events
+│   │   │   ├── llm/          # LLM contract + get_llm(); one module per wire protocol
+│   │   │   ├── tools/        # M9: Tool protocol; execute_code and the other built-in tools
+│   │   │   ├── mcp/          # M10: MCP client, exposing each server's tools as Tools
+│   │   │   └── sandbox/      # Sandbox protocol, local.py, firecracker.py, __main__.py,
+│   │   │                     #   guest/ (agent.py + init: what runs inside each VM)
+│   │   └── tests/            # test_agent.py (loop + adapters), test_sandbox.py
+│   └── server/               # agent-lab, import agent_lab_server: core, fastapi, uvicorn
+│       ├── src/agent_lab_server/
+│       │   ├── __main__.py   # `agent-lab`: uvicorn on 127.0.0.1:8000
+│       │   ├── app.py        # FastAPI app, routes, SSE, settings; loads history, saves messages
+│       │   ├── db.py         # sqlite3 schema + query helpers (stdlib, one connection)
+│       │   └── ui/           # Vite + strict TypeScript; dist/ is built, packed in the wheel
+│       └── tests/            # test_server.py
 └── runtime/                  # gitignored
     ├── firecracker/          # `make firecracker`: firecracker, vmlinux, rootfs.ext4
     ├── base/                 # base snapshot (M6)
@@ -136,7 +134,7 @@ Only one run per thread at a time. A second POST while a run is in flight gets `
 in-memory set.
 
 The frontend uses `fetch()` and reads `response.body`. `EventSource` only supports GET.
-`src/agent_lab/ui/src/events.ts` defines these events as a discriminated union on `event`. Any change to an
+`packages/server/src/agent_lab_server/ui/src/events.ts` defines these events as a discriminated union on `event`. Any change to an
 event's payload must be made on both sides. If drift becomes a problem, generate the types from
 FastAPI's OpenAPI schema.
 
@@ -150,11 +148,11 @@ FastAPI's OpenAPI schema.
 - `agent.py`: `stream_chat(messages)` wraps `openai.AsyncOpenAI().chat.completions.create(stream=True)`.
   The model is set by the `OPENAI_MODEL` env var.
 - `main.py`: routes above (no sandbox routes yet), `StreamingResponse` for SSE, and serving
-  `src/agent_lab/ui/dist` when it exists.
-- `src/agent_lab/ui/`: scaffold with Vite `vanilla-ts` and delete the demo files. `api.ts` parses the SSE
+  `packages/server/src/agent_lab_server/ui/dist` when it exists.
+- `packages/server/src/agent_lab_server/ui/`: scaffold with Vite `vanilla-ts` and delete the demo files. `api.ts` parses the SSE
   stream into typed events. `main.ts` renders the thread list, the message list and the input box,
   and shows `message.delta` text as it arrives.
-- Dev: run `uvicorn agent_lab.server:app --reload` and `npm run dev` side by side, then open the Vite URL.
+- Dev: run `uvicorn agent_lab_server.app:app --reload` and `npm run dev` side by side, then open the Vite URL.
   Vite forwards `/api` to FastAPI, so CORS never comes up.
   - Check that SSE comes through the proxy unbuffered. If it doesn't, set the
     `X-Accel-Buffering: no` and `Cache-Control: no-cache` headers on the response.
@@ -188,7 +186,7 @@ yield error("max iterations reached")
   stdout and stderr are each capped at 64 KB, with a truncation marker.
 - Malformed tool arguments (bad JSON) go back to the LLM as a tool error. The loop doesn't crash.
 - UI: a collapsible tool card showing the code, a status badge, stdout/stderr and the exit code.
-- `tests/test_agent.py`: a fake LLM that requests one tool call and then answers. Assert the event
+- `packages/core/tests/test_agent.py`: a fake LLM that requests one tool call and then answers. Assert the event
   sequence and the persisted messages.
 
 > ⚠️ The local backend runs LLM-written code **on your machine**. Bind to `127.0.0.1` only, and never
@@ -389,7 +387,7 @@ prompt longer than its configured context length (the default is small).
 - Wire it in with `SANDBOX_BACKEND=firecracker`. The agent code doesn't change.
 
 **Done (M4 and M5).** Built: `guest/agent.py` and `guest/init`, the rootfs and asset stages in the
-`Dockerfile`, `src/agent_lab/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the default: Firecracker where it
+`Dockerfile`, `packages/core/src/agent_lab/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the default: Firecracker where it
 can run, else local with a warning), `python -m app.sandbox` for the by-hand boot, `compose.kvm.yml`,
 and the `firecracker` CI job, which boots real VMs on a GitHub Linux runner and checks both **Done
 when**s. Development is on macOS, which can't run Firecracker, so that job is where VMs boot.
@@ -510,6 +508,57 @@ the profile page.
 - Logging out ends the session on the server.
 - `AUTH_MODE=dev` behaves exactly as before.
 
+### M9 — Tools in core
+
+Today the loop knows one tool, `execute_code`, by name. Make tools a list the caller passes in.
+
+- **`agent_lab.tools`:** a `Tool` protocol with `name`, `description`, a JSON-schema `parameters` and
+  `async call(args, ctx) -> dict`. `ctx` carries the thread id (which picks the sandbox workspace),
+  the sandbox and the limits.
+  - `execute_code` moves to `tools/code.py` as the first `Tool`.
+  - `agent.run` takes `tools`, builds the schemas it sends to the model from them, and dispatches
+    each call by name. An unknown name or invalid arguments go back to the model as an error result,
+    as they do today. `max_tool_calls` counts every tool.
+- **Generic events:** `tool.started` carries `{call_id, name, arguments}` instead of `code`, and
+  `tool.completed` carries the result. The UI keeps its code card for `execute_code` and gets a
+  generic card for other tools: the name, the arguments, the result. This is an SSE change:
+  `agent.py` + `events.ts` + `docs/API.md` together.
+- **A second built-in tool** proves the protocol. For example, files in the thread's workspace
+  (`list_files`, `read_file`), which run through the sandbox so they stay isolated. Each new tool is one
+  module in `tools/`.
+- **Settings:** which tools are enabled, app-wide like the model. The server passes the enabled list
+  to `agent.run`.
+- **Security:** a tool's result goes back to the model, and a tool runs on the host unless it goes
+  through the sandbox. Tools that touch the host (network, host files) need a stated reason and
+  their own limits. Results are capped like code output.
+
+**Done when:** the loop has no tool-specific code; `execute_code` and one other tool both work from
+the browser, each with its own card; disabling a tool in settings removes it from the next run.
+
+### M10 — MCP servers
+
+Tools from MCP servers, through the official `mcp` SDK, in `agent_lab.mcp`.
+
+- **Each MCP server's tools become `Tool`s.** The loop never knows MCP exists. Names are
+  `<server>__<tool>`, so two servers can't collide, and the description and schema come from the server.
+- **Transports:** stdio (a local command) and streamable HTTP (a URL, with a token).
+- **Lifecycle:** the server app connects to the enabled MCP servers at startup and reconnects on
+  failure. A server that's down drops out of the tool list with a warning, and never fails a run.
+- **Config, in the server:** an `mcp_servers` table (name, transport, command or URL, enabled), a
+  settings section to add, enable and remove them, and the tools each one offers.
+- **Security:**
+  - MCP servers run on the host, not in a VM. A stdio server runs with the app's privileges, so only
+    configure ones you trust. Running them in a sandbox VM is a possible later step.
+  - Tokens stay in the server: never in the sandbox's environment, never sent to the UI after saving.
+  - Results are untrusted, like code output: capped, and a source of prompt injection. Answers are
+    already sanitised before they reach the page.
+  - Tool calls that change things outside the app (send, write, delete) may want a confirmation step
+    in the UI. Decide here.
+
+**Done when:** a stdio MCP server (for example the reference filesystem server on a scratch folder)
+and an HTTP one both show their tools in settings, the model calls them in a chat, each call has a
+card in the trace, and stopping an MCP server mid-session removes its tools without breaking the run.
+
 ---
 
 ## Security baseline (from M4 on)
@@ -550,5 +599,5 @@ the profile page.
 - Gemini's native Interactions API. Gemini goes through its OpenAI-compatible endpoint for now; a
   native module is worth it if that endpoint falls behind (it's marked beta).
 - Smarter context management: summarizing old turns instead of dropping them, and real tokenizers.
-- More tools, more languages, file upload/download, multiple agents, guest networking,
-  distributed hosts.
+- More languages, file upload/download, multiple agents, guest networking, distributed hosts.
+  (Tools and MCP are no longer "later": see M9 and M10.)

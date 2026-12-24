@@ -3,8 +3,9 @@
 .venv
 **/__pycache__
 .pytest_cache
-src/agent_lab/ui/node_modules
-src/agent_lab/ui/dist
+packages/server/src/agent_lab_server/ui/node_modules
+packages/server/src/agent_lab_server/ui/dist
+packages/*/tests
 dist
 runtime
 tests

@@ -35,9 +35,9 @@ firecracker: ## Build Firecracker, the guest kernel and root disk into runtime/f
 	docker build --target firecracker-assets --output runtime/firecracker .
 	@echo "Run natively with FIRECRACKER_DIR=runtime/firecracker (Linux with /dev/kvm only)"
 
-build: ## Build the UI, then the agent-lab wheel (with the UI inside) into dist/
-	cd src/agent_lab/ui && npm ci && npm run build
-	uv build --wheel
+build: ## Build the UI, then both wheels (agent-lab with the UI inside, agent-lab-core) into dist/
+	cd packages/server/src/agent_lab_server/ui && npm ci && npm run build
+	uv build --wheel --all-packages
 
 # Native, not in Docker, so it can use the Mac GPU. An Ollama you started yourself is left alone.
 ollama: ## Start Ollama and pull LOCAL_MODEL (default gpt-oss:20b) if it's missing
@@ -60,4 +60,4 @@ logs: ## Follow the container logs
 	$(COMPOSE) --profile dev logs -f
 
 test: ## Backend tests, then the UI type-check and build
-	uv run pytest && (cd src/agent_lab/ui && npm run build)
+	uv run pytest && (cd packages/server/src/agent_lab_server/ui && npm run build)

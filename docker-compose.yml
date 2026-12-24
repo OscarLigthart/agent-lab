@@ -3,12 +3,12 @@
 services:
   api:
     build: .
-    command: ["uvicorn", "agent_lab.server:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "src"]
+    command: ["uvicorn", "agent_lab_server.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "packages"]
     env_file:
       - path: .env
         required: false
     volumes:
-      - ./src:/srv/src:ro
+      - ./packages:/srv/packages:ro
       - ./runtime:/srv/runtime
     ports:
       - "127.0.0.1:8000:8000"
@@ -21,7 +21,7 @@ services:
     environment:
       API_URL: http://api:8000
     volumes:
-      - ./src/agent_lab/ui:/ui
+      - ./packages/server/src/agent_lab_server/ui:/ui
       - /ui/node_modules
     ports:
       - "127.0.0.1:5173:5173"

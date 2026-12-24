@@ -2,32 +2,46 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "agent-lab",
+    "agent-lab-core",
+]
+
+[manifest.dependency-groups]
+dev = [{ name = "pytest", specifier = ">=8" }]
+
 [[package]]
 name = "agent-lab"
 version = "0.1.0"
-source = { editable = "." }
+source = { editable = "packages/server" }
 dependencies = [
-    { name = "anthropic" },
+    { name = "agent-lab-core" },
     { name = "fastapi" },
-    { name = "openai" },
     { name = "uvicorn" },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
+[package.metadata]
+requires-dist = [
+    { name = "agent-lab-core", editable = "packages/core" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "uvicorn", specifier = ">=0.30" },
+]
+
+[[package]]
+name = "agent-lab-core"
+version = "0.1.0"
+source = { editable = "packages/core" }
+dependencies = [
+    { name = "anthropic" },
+    { name = "openai" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.25.0" },
-    { name = "fastapi", specifier = ">=0.115" },
     { name = "openai", specifier = ">=1.50" },
-    { name = "uvicorn", specifier = ">=0.30" },
 ]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "annotated-doc"

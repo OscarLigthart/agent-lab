@@ -7,47 +7,56 @@ For storage, see [DATA_MODEL.md](DATA_MODEL.md).
 
 ```mermaid
 flowchart LR
-  UI["Browser<br/>src/agent_lab/ui/ (TS + Vite)"] -- "REST + SSE<br/>/api/*" --> API["src/agent_lab/server.py<br/>FastAPI"]
-  API --> AGENT["src/agent_lab/agent.py<br/>agent loop"]
-  API -- "get_llm(model)" --> LLMS["src/agent_lab/llm/<br/>LLM adapters"]
-  API --> DB[("src/agent_lab/db.py<br/>SQLite")]
+  UI["Browser<br/>packages/server/src/agent_lab_server/ui/ (TS + Vite)"] -- "REST + SSE<br/>/api/*" --> API["packages/server/src/agent_lab_server/app.py<br/>FastAPI"]
+  API --> AGENT["packages/core/src/agent_lab/agent.py<br/>agent loop"]
+  API -- "get_llm(model)" --> LLMS["packages/core/src/agent_lab/llm/<br/>LLM adapters"]
+  API --> DB[("packages/server/src/agent_lab_server/db.py<br/>SQLite")]
   AGENT --> DB
   AGENT -- "llm(messages, tools)" --> LLMS
   LLMS -- "chat_completions.py" --> PROV["OpenAI, Gemini,<br/>local servers"]
   LLMS -- "anthropic_messages.py" --> CLAUDE["Anthropic"]
-  AGENT -- "execute(thread_id, code)" --> SB["src/agent_lab/sandbox/<br/>Sandbox protocol"]
+  AGENT -- "execute(thread_id, code)" --> SB["packages/core/src/agent_lab/sandbox/<br/>Sandbox protocol"]
   SB -- "default, needs KVM" --> FC["firecracker.py<br/>microVM per thread"]
   SB -- "fallback" --> LOCAL["local.py<br/>subprocess"]
-  FC -- "NDJSON over vsock" --> GUEST["src/agent_lab/sandbox/guest/agent.py<br/>in each VM"]
+  FC -- "NDJSON over vsock" --> GUEST["packages/core/src/agent_lab/sandbox/guest/agent.py<br/>in each VM"]
 ```
 
 The system has three boundaries, and each side knows only the interface, never the implementation:
 
 | Boundary | Interface | Lives in |
 |---|---|---|
-| Agent ↔ LLM | `llm(messages, tools)` → text chunks, then tool calls | `src/agent_lab/llm/__init__.py` (`LLM`) |
-| Agent ↔ tools | `execute_code(code)` tool schema → JSON result | `src/agent_lab/agent.py` (`TOOLS`) |
-| Control plane ↔ sandbox | `Sandbox.execute(thread_id, code, timeout)`, `Sandbox.destroy(thread_id)` | `src/agent_lab/sandbox/__init__.py` |
-| Host ↔ guest | NDJSON over vsock: `execute`/`result`, `ping`/`pong` | `src/agent_lab/sandbox/guest/agent.py`, `src/agent_lab/sandbox/firecracker.py` (`call`) |
+| Agent ↔ LLM | `llm(messages, tools)` → text chunks, then tool calls | `packages/core/src/agent_lab/llm/__init__.py` (`LLM`) |
+| Agent ↔ tools | `execute_code(code)` tool schema → JSON result | `packages/core/src/agent_lab/agent.py` (`TOOLS`) |
+| Control plane ↔ sandbox | `Sandbox.execute(thread_id, code, timeout)`, `Sandbox.destroy(thread_id)` | `packages/core/src/agent_lab/sandbox/__init__.py` |
+| Host ↔ guest | NDJSON over vsock: `execute`/`result`, `ping`/`pong` | `packages/core/src/agent_lab/sandbox/guest/agent.py`, `packages/core/src/agent_lab/sandbox/firecracker.py` (`call`) |
 
-## Package
+## Packages
 
-Everything that runs is one Python package, `agent_lab`, in `src/agent_lab/`. The UI's source lives
-inside it (`ui/`), and so does the code each VM runs (`sandbox/guest/`), next to the code it pairs with.
+The repo is a uv workspace with two packages and one lockfile. `uv sync` installs both, editable.
 
-- `agent-lab` (or `python -m agent_lab`) serves the API and the UI on `http://127.0.0.1:8000`, as a
-  single uvicorn worker.
-- `make build` builds the UI into `ui/dist`, then a wheel into `dist/` that carries it. Hatchling packs
-  `ui/dist` as an artifact, since it's gitignored. Python builds don't run `npm`, so `uv sync` never
-  needs Node.
-- `server.py` serves `ui/dist` from inside the package, or `UI_DIST` when it's set. The Docker image
-  keeps its built copy at `/srv/ui-dist`, outside `src/`, so Compose can mount the source over it.
+| Package (import name) | Folder | Holds | Depends on |
+|---|---|---|---|
+| `agent-lab-core` (`agent_lab`) | `packages/core/` | the agent loop, LLM adapters, sandboxes, and the code each VM runs (`sandbox/guest/`) | `openai`, `anthropic`. No web framework, no database |
+| `agent-lab` (`agent_lab_server`) | `packages/server/` | the HTTP API, SQLite persistence, and the UI (`ui/`) | `agent-lab-core`, `fastapi`, `uvicorn` |
 
-Tests, docs and deployment files (`Dockerfile`, Compose, `Makefile`, CI) sit outside the package.
+- **Core owns no storage.** The server loads a thread's history, passes it to `agent.run`, and saves
+  what the loop hands back through its `save` callback. Another app (a CLI, a different server) can
+  use core the same way.
+- `agent-lab` (or `python -m agent_lab_server`) serves the API and the UI on `http://127.0.0.1:8000`,
+  as a single uvicorn worker.
+- `make build` builds the UI into `ui/dist`, then both wheels into `dist/`. Hatchling packs `ui/dist`
+  into the server wheel as an artifact, since it's gitignored. Python builds don't run `npm`, so
+  `uv sync` never needs Node.
+- `app.py` serves `ui/dist` from inside the server package, or `UI_DIST` when it's set. The Docker
+  image keeps its built copy at `/srv/ui-dist`, outside `packages/`, so Compose can mount the source
+  over it.
+
+Each package has its own `tests/`. Docs and deployment files (`Dockerfile`, Compose, `Makefile`, CI)
+sit at the top.
 
 ## Modules
 
-### `src/agent_lab/server.py`: HTTP layer
+### `packages/server/src/agent_lab_server/app.py`: HTTP layer
 
 - Builds the FastAPI app. On startup, `lifespan` creates `RUNTIME_DIR`, opens the database and picks a
   sandbox backend.
@@ -68,12 +77,12 @@ Tests, docs and deployment files (`Dockerfile`, Compose, `Makefile`, CI) sit out
   with `get_llm`, so a bad id is a `400` at save time rather than an error on the next run.
 - `GET /api/models` returns `llm.list_models()`.
 - `GET /api/me` returns a fixed `DEV_USER`. This is the seam the login module (M8) replaces.
-- Serves `src/agent_lab/ui/dist` at `/` when it exists, so production needs only one process.
+- Serves `packages/server/src/agent_lab_server/ui/dist` at `/` when it exists, so production needs only one process.
 
 Routes, request and response bodies, status codes and the SSE event stream are all documented in
 **[API.md](API.md)**.
 
-### `src/agent_lab/llm/`: LLM adapters
+### `packages/core/src/agent_lab/llm/`: LLM adapters
 
 The agent loop never imports a provider SDK. It receives an `LLM`, a plain callable type:
 
@@ -101,7 +110,7 @@ LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
     `anthropic/claude-opus-5-6`. `DEFAULT_MODEL` is used when none is given. An unknown provider
     raises `ValueError`.
   - An empty model name (`openai/`) also raises `ValueError`.
-  - `server.py` calls it once per run, inside the SSE stream, so a bad id or a missing key shows up as
+  - `app.py` calls it once per run, inside the SSE stream, so a bad id or a missing key shows up as
     an `error` event. The result is cached per model, and clients are created on first use.
 - **`list_models()`** feeds the settings dialog. Hosted providers with a key contribute their
   allowlist (`ALLOWLISTS`: env var, else a default list), because their own model lists are mostly
@@ -143,31 +152,34 @@ LLM = Callable[[list[dict], list[dict]], AsyncIterator[dict]]
 To add a provider that speaks an existing protocol, add a `case` to `get_llm`. For a new protocol,
 add a module that returns an `LLM`, then map its prefix in `get_llm`. Nothing else changes.
 
-### `src/agent_lab/agent.py`: agent loop
+### `packages/core/src/agent_lab/agent.py`: agent loop
 
-`run(thread_id, user_text, sandbox, llm, max_turns, max_tool_calls)` is an async generator that yields `(event, data)`:
+`run(thread_id, history, sandbox, llm, save, max_turns, max_tool_calls)` is an async generator that
+yields `(event, data)`. `history` ends with the new user message, which the caller has already stored.
+The loop calls `save(message, reasoning)` for each message it adds, and `thread_id` picks the
+sandbox workspace:
 
 ```mermaid
 sequenceDiagram
-  participant API as server.py
+  participant API as app.py
   participant A as agent.run
-  participant DB as db
+  participant DB as db (server)
   participant L as LLM
   participant S as sandbox
-  API->>A: run(thread_id, text)
-  A->>DB: add user message, load history
+  API->>DB: add user message, load history
+  API->>A: run(thread_id, history, save)
   loop up to max_turns
     A->>L: llm([SYSTEM, ...history], TOOLS)
     L-->>A: text chunks (→ message.delta)
     L-->>A: tool_calls (optional, at the end)
-    A->>DB: add assistant message
+    A->>DB: save(assistant message)
     alt no tool calls
       A-->>API: message.completed
     else per tool call
       A-->>API: tool.started
       A->>S: execute(thread_id, code, EXEC_TIMEOUT), while under max_tool_calls
       S-->>A: result dict
-      A->>DB: add tool message
+      A->>DB: save(tool message)
       A-->>API: tool.completed
     end
   end
@@ -209,7 +221,7 @@ Key decisions:
 - **The system prompt is not stored.** `SYSTEM` is prepended on every call. It tells the model that
   files persist between calls but variables don't, which matches the subprocess-per-call backend.
 
-### `src/agent_lab/sandbox/`: execution
+### `packages/core/src/agent_lab/sandbox/`: execution
 
 `__init__.py` defines the `Sandbox` Protocol (`execute`, `destroy`, and a `name` the UI shows).
 `get_sandbox(runtime_dir)` picks the backend once, at startup, from `SANDBOX_BACKEND`:
@@ -234,7 +246,7 @@ check that Firecracker works on a machine.
     agent. Nothing is copied per thread.
   - `workspace.ext4` is the thread's own: a 1 GiB sparse file the guest formats on first boot and
     mounts at `/workspace`. Only what's written takes space.
-- **Boot:** the kernel runs `/sbin/agent-init` (`src/agent_lab/sandbox/guest/init`) as PID 1. It mounts `/proc`, `/sys`,
+- **Boot:** the kernel runs `/sbin/agent-init` (`packages/core/src/agent_lab/sandbox/guest/init`) as PID 1. It mounts `/proc`, `/sys`,
   `/tmp` and the workspace, then runs the agent under `tini`. The host polls `ping` until the agent
   answers, for up to 10 s; if it doesn't, the error includes the tail of `console.log`.
 - **Talking to the guest:** `call()` connects to `v.sock`, the Unix socket Firecracker exposes for the
@@ -252,12 +264,12 @@ check that Firecracker works on a machine.
 - **Assets** come from `FIRECRACKER_DIR` (default `/opt/firecracker`, where the app image puts them):
   `firecracker`, `vmlinux` and `rootfs.ext4`. The Dockerfile builds them (see Deployment).
 
-`src/agent_lab/sandbox/guest/agent.py`, **inside each VM**, stdlib only:
+`packages/core/src/agent_lab/sandbox/guest/agent.py`, **inside each VM**, stdlib only:
 
 - Listens on vsock port 5000 and answers NDJSON requests: `ping` → `pong`, and `execute` → `result`,
   with the same fields as the local backend. Unknown types and malformed lines get `{"type": "error"}`
   and the connection stays open.
-- Execution **is** the local backend: the image copies `src/agent_lab/sandbox/local.py` next to the agent, which
+- Execution **is** the local backend: the image copies `packages/core/src/agent_lab/sandbox/local.py` next to the agent, which
   runs it in `/workspace`. So caps, timeout, process-group kill and the stripped environment are the
   same code in both backends.
 - After each execution it runs `os.sync()` before replying. The host kills VMs without a shutdown,
@@ -284,7 +296,7 @@ check that Firecracker works on a machine.
   - Output written before a timeout is kept.
 - **Result:** `{stdout, stderr, exit_code, duration_ms, truncated, timed_out}`.
 
-### `src/agent_lab/ui/`: UI
+### `packages/server/src/agent_lab_server/ui/`: UI
 
 Strict TypeScript bundled by Vite, with no framework. Its two runtime dependencies render answers:
 `marked` turns Markdown into HTML and `DOMPurify` sanitises it, because the model's text is untrusted.
@@ -406,7 +418,7 @@ that the agent is working. Once done, opening the trace shows every step in full
   and the button is the stop button, even after navigating to another thread.
 
 In development, Vite serves the UI and forwards `/api` to `API_URL` (default
-`http://127.0.0.1:8000`). In production, FastAPI serves the built `src/agent_lab/ui/dist`.
+`http://127.0.0.1:8000`). In production, FastAPI serves the built `packages/server/src/agent_lab_server/ui/dist`.
 
 ## Streaming protocol
 
@@ -450,8 +462,8 @@ All configuration comes from environment variables. With Compose they're read fr
 | `EXEC_TIMEOUT` | `30` (seconds) | `agent.py` |
 | `SANDBOX_BACKEND` | `auto` | `sandbox/__init__.py`: `auto`, `firecracker` or `local` (see Modules) |
 | `FIRECRACKER_DIR` | `/opt/firecracker` | `sandbox/firecracker.py`: `firecracker`, `vmlinux` and `rootfs.ext4` |
-| `RUNTIME_DIR` | `runtime` (`/srv/runtime` in Docker) | `server.py` |
-| `UI_DIST` | `ui/dist` in the package (`/srv/ui-dist` in Docker) | `server.py`. Where the built UI is served from. |
+| `RUNTIME_DIR` | `runtime` (`/srv/runtime` in Docker) | `app.py` |
+| `UI_DIST` | `ui/dist` in the package (`/srv/ui-dist` in Docker) | `app.py`. Where the built UI is served from. |
 | `API_URL` | `http://127.0.0.1:8000` | `vite.config.ts` (dev proxy) |
 
 ## Deployment
@@ -461,8 +473,8 @@ The `Dockerfile` stages:
 1. `ui`: `npm ci` + `npm run build`.
 2. `firecracker-download`: the pinned Firecracker release and guest kernel (Firecracker's CI build of
    Linux 6.1) for the build architecture, each checked against a pinned SHA-256.
-3. `guest-rootfs`: Debian trixie with `python3`, `tini` and `e2fsprogs`, plus `src/agent_lab/sandbox/guest/agent.py`,
-   `src/agent_lab/sandbox/local.py` and `src/agent_lab/sandbox/guest/init`.
+3. `guest-rootfs`: Debian trixie with `python3`, `tini` and `e2fsprogs`, plus `packages/core/src/agent_lab/sandbox/guest/agent.py`,
+   `packages/core/src/agent_lab/sandbox/local.py` and `packages/core/src/agent_lab/sandbox/guest/init`.
 4. `guest-image`: `mkfs.ext4 -d` turns that tree into `rootfs.ext4`, sized to fit plus 25%. This needs
    no loop device and no privileges.
 5. `firecracker-assets`: just the three files. `make firecracker` extracts them to
@@ -502,10 +514,10 @@ There is no authentication. Keep the app bound to localhost.
 
 ## Tests
 
-`tests/test_agent.py` uses a scripted fake LLM, an in-memory database and a temporary directory. It
-covers:
+`packages/core/tests/test_agent.py` uses a scripted fake LLM, an in-memory stand-in for storage
+(a list the loop's `save` appends to) and a temporary directory. It covers:
 
-- the tool-call → answer event sequence and the persisted messages;
+- the tool-call → answer event sequence and the saved messages;
 - invalid tool arguments;
 - the turn and tool-call limits;
 - stopping a run keeps the text already streamed;
@@ -515,18 +527,23 @@ covers:
 - history repair;
 - swapping models partway through a thread;
 - assembling fragmented, interleaved tool calls from a stream, Gemini signatures included;
-- reading thinking from `reasoning` and `reasoning_content`, and adding the `reasoning` column to an
-  old database;
+- reading thinking from `reasoning` and `reasoning_content`;
 - converting history for each protocol: field whitelisting, Gemini signatures, Anthropic blocks and
   merged tool results, replay after a fallback;
-- an Anthropic tool round trip against a fake client (thinking replayed verbatim, its summary shown
-  and stored but not sent back), and a refusal;
-- resolving `provider/model` ids, and listing models from allowlists with an unreachable local server;
-- settings: defaults, validation (`400`, `422`), and the saved model and limits reaching the next run;
-- a full HTTP/SSE round trip through `TestClient`, including `/api/me`, whitespace validation and
-  title truncation.
+- an Anthropic tool round trip against a fake client (thinking replayed verbatim, its summary saved
+  beside the message but not sent back), and a refusal;
+- the thinking setting mapped to each API;
+- resolving `provider/model` ids, and listing models from allowlists with an unreachable local server.
 
-`tests/test_sandbox.py` covers the sandbox backends:
+`packages/server/tests/test_server.py` uses `TestClient` and an in-memory database. It covers:
+
+- settings: defaults, validation (`400`, `422`), and the saved model, limits and thinking reaching
+  the next run;
+- a full HTTP/SSE round trip, including `/api/me`, whitespace validation and title truncation;
+- reasoning and times stored beside the message: in the UI's view, not in what models see;
+- adding the `reasoning` column to an old database.
+
+`packages/core/tests/test_sandbox.py` covers the sandbox backends:
 
 - the guest agent over a Unix socket, through the host's real `call()`: ping, execute, files kept in
   the workspace, timeout, output cap, unknown and malformed requests;
@@ -545,7 +562,7 @@ Type checking for the UI is `npm run build`, which runs `tsc` first.
 ## What changes next
 
 - **M3:** model choice.
-  - Already built: provider routing (`src/agent_lab/llm/`), model discovery (`GET /api/models`), and an
+  - Already built: provider routing (`packages/core/src/agent_lab/llm/`), model discovery (`GET /api/models`), and an
     app-wide model choice in the settings dialog.
   - Left: a per-thread model override, recording which model wrote each message, history trimming for
     small context windows, and an opt-in `ollama` Compose service.
@@ -554,3 +571,8 @@ Type checking for the UI is `npm run build`, which runs `tsc` first.
   [DATA_MODEL.md](DATA_MODEL.md#planned)); the sandbox status routes and a `sandbox.status` event.
 - **M8:** login. A `current_user` dependency on every route, `users` and `sessions` tables, a login
   page, and the dev profile becoming `AUTH_MODE=dev`.
+- **M9:** tools in core. A `Tool` protocol in `agent_lab.tools`, with `execute_code` as the first one;
+  `agent.run` takes the list, so the loop has no tool-specific code; `tool.started` becomes generic
+  (`name`, `arguments`), with a generic card in the UI.
+- **M10:** MCP servers in `agent_lab.mcp`, each server's tools exposed as `Tool`s, configured and
+  enabled in the server.
