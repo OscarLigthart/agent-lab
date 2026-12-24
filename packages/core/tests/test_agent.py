@@ -1,14 +1,13 @@
+"""The agent loop (with a fake LLM and the local sandbox) and the LLM adapters."""
+
 import asyncio
 import json
-
-from fastapi.testclient import TestClient
-
 from types import SimpleNamespace as NS
 
 import pytest
 from anthropic.types.beta import BetaMessage
 
-from agent_lab import agent, db, llm, server
+from agent_lab import agent, llm
 from agent_lab.llm import anthropic_messages, chat_completions
 from agent_lab.sandbox.local import MAX_OUTPUT, LocalSandbox
 
@@ -42,47 +41,61 @@ def collect(gen):
     return asyncio.run(go())
 
 
+class Thread:
+    """In-memory stand-in for storage: the loop's `save` appends here."""
+
+    def __init__(self, sandbox):
+        self.sandbox, self.messages, self.reasoning = sandbox, [], []
+
+    def save(self, message, reasoning=None):
+        self.messages.append(message)
+        self.reasoning.append(reasoning)
+
+    def run(self, text, llm, **limits):
+        self.save({"role": "user", "content": text})  # the caller stores the user message first
+        return agent.run("t", list(self.messages), self.sandbox, llm, self.save, **limits)
+
+
 def setup(tmp_path):
-    db.connect(":memory:")
-    return db.create_thread()["id"], LocalSandbox(tmp_path)
+    return Thread(LocalSandbox(tmp_path))
 
 
 def test_tool_call_then_answer(tmp_path):
-    tid, sb = setup(tmp_path)
+    t = setup(tmp_path)
     llm = fake_llm([("c1", json.dumps({"code": "print(6*7)"}))], "It's 42.")
-    events = collect(agent.run(tid, "what is 6*7?", sb, llm))
+    events = collect(t.run("what is 6*7?", llm))
 
     assert [e for e, _ in events] == ["tool.started", "tool.completed", "message.delta", "message.completed"]
     done = events[1][1]
     assert done["stdout"] == "42\n" and done["exit_code"] == 0 and not done["timed_out"]
 
-    roles = [m["role"] for m in db.get_messages(tid)]
+    roles = [m["role"] for m in t.messages]
     assert roles == ["user", "assistant", "tool", "assistant"]
-    assert json.loads(db.get_messages(tid)[2]["content"])["stdout"] == "42\n"
+    assert json.loads(t.messages[2]["content"])["stdout"] == "42\n"
 
 
 def test_bad_arguments_go_back_to_llm(tmp_path):
-    tid, sb = setup(tmp_path)
-    events = collect(agent.run(tid, "hi", sb, fake_llm([("c1", "{not json")], "sorry")))
+    t = setup(tmp_path)
+    events = collect(t.run("hi", fake_llm([("c1", "{not json")], "sorry")))
     assert "invalid tool call" in events[1][1]["error"]
     assert events[-1][0] == "message.completed"
 
 
 def test_turn_and_tool_call_limits(tmp_path):
-    tid, sb = setup(tmp_path)
+    t = setup(tmp_path)
     call = [("c", json.dumps({"code": "print(1)"}))]
-    events = collect(agent.run(tid, "loop", sb, fake_llm(call, call), max_turns=2))
+    events = collect(t.run("loop", fake_llm(call, call), max_turns=2))
     assert events[-1] == ("error", {"message": "stopped after 2 turns without a final answer"})
 
     two = [("a", json.dumps({"code": "print(1)"})), ("b", json.dumps({"code": "print(2)"}))]
-    events = collect(agent.run(tid, "again", sb, fake_llm(two, "done"), max_tool_calls=1))
+    events = collect(t.run("again", fake_llm(two, "done"), max_tool_calls=1))
     done = [d for e, d in events if e == "tool.completed"]
     assert done[0]["stdout"] == "1\n" and "limit reached" in done[1]["error"]
     assert events[-1][0] == "message.completed"
 
 
 def test_stop_keeps_partial_text(tmp_path):
-    tid, sb = setup(tmp_path)
+    t = setup(tmp_path)
 
     async def slow(messages, tools):
         yield {"type": "text", "text": "Working on"}
@@ -90,7 +103,7 @@ def test_stop_keeps_partial_text(tmp_path):
 
     async def go():
         async def consume():
-            async for _ in agent.run(tid, "hi", sb, slow):
+            async for _ in t.run("hi", slow):
                 pass
         task = asyncio.create_task(consume())
         await asyncio.sleep(0.05)
@@ -99,7 +112,7 @@ def test_stop_keeps_partial_text(tmp_path):
             await task
 
     asyncio.run(go())
-    assert db.get_messages(tid)[-1] == {"role": "assistant", "content": "Working on"}
+    assert t.messages[-1] == {"role": "assistant", "content": "Working on"}
 
 
 def test_files_persist_per_thread(tmp_path):
@@ -135,46 +148,6 @@ def test_close_dangling_tool_calls():
     assert [m.get("tool_call_id") for m in fixed] == [None, None, "a", "b", None]
 
 
-def test_http_sse_round_trip(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
-    llm_ = fake_llm([("c1", json.dumps({"code": "print(1)"}))], "done")
-    monkeypatch.setattr(server, "get_llm", lambda model=None, thinking=None: llm_)
-    with TestClient(server.app) as client:
-        assert client.get("/api/me").json()["auth"] == "dev"
-        tid = client.post("/api/threads").json()["id"]
-        with client.stream("POST", f"/api/threads/{tid}/messages", json={"content": "run it"}) as r:
-            assert r.headers["content-type"].startswith("text/event-stream")
-            body = "".join(r.iter_text())
-        assert body.count("event: ") == 4 and "event: message.completed" in body
-
-        thread = client.get(f"/api/threads/{tid}").json()
-        assert thread["title"] == "run it" and len(thread["messages"]) == 4
-        assert client.post(f"/api/threads/{tid}/messages", json={"content": "  \n "}).status_code == 422
-        assert client.delete(f"/api/threads/{tid}").status_code == 204
-        assert client.get(f"/api/threads/{tid}").status_code == 404
-
-
-def test_settings_apply_to_the_next_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
-    with TestClient(server.app) as client:
-        settings = client.get("/api/settings").json()
-        assert settings["model"] == llm.DEFAULT_MODEL and settings["max_turns"] == agent.MAX_TURNS
-        assert client.put("/api/settings", json={**settings, "model": "gpt-5-mini"}).status_code == 400
-        assert client.put("/api/settings", json={**settings, "max_turns": 0}).status_code == 422
-        assert settings["thinking"] == "medium"
-        assert client.put("/api/settings", json={**settings, "thinking": "max"}).status_code == 422
-        new = {"model": "local/qwen3:8b", "max_turns": 1, "max_tool_calls": 3, "thinking": "off"}
-        assert client.put("/api/settings", json=new).json() == {**new, "sandbox": "local"}
-        assert client.get("/api/settings").json() == {**new, "sandbox": "local"}
-
-        used = []
-        monkeypatch.setattr(server, "get_llm", lambda model, thinking: used.append((model, thinking)) or fake_llm(
-            [("c1", json.dumps({"code": "print(1)"}))]))
-        tid = client.post("/api/threads").json()["id"]
-        body = client.post(f"/api/threads/{tid}/messages", json={"content": "go"}).text
-        assert used == [("local/qwen3:8b", "off")] and "stopped after 1 turns" in body
-
-
 def test_list_models(monkeypatch):
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
@@ -184,21 +157,10 @@ def test_list_models(monkeypatch):
     assert asyncio.run(llm.list_models()) == ["openai/gpt-5-mini", "openai/gpt-5"]
 
 
-def test_title_is_first_line_truncated(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "RUNTIME_DIR", tmp_path)
-    llm_ = fake_llm("ok")
-    monkeypatch.setattr(server, "get_llm", lambda model=None, thinking=None: llm_)
-    with TestClient(server.app) as client:
-        tid = client.post("/api/threads").json()["id"]
-        client.post(f"/api/threads/{tid}/messages", json={"content": "x" * 80 + "\nsecond line"})
-        title = client.get(f"/api/threads/{tid}").json()["title"]
-        assert title == "x" * 59 + "…"
-
-
 def test_models_are_interchangeable_mid_thread(tmp_path):
     """Model A runs a tool; model B continues the same thread from the stored history."""
-    tid, sb = setup(tmp_path)
-    collect(agent.run(tid, "first", sb, fake_llm([("a1", json.dumps({"code": "print(1)"}))], "A done")))
+    t = setup(tmp_path)
+    collect(t.run("first", fake_llm([("a1", json.dumps({"code": "print(1)"}))], "A done")))
 
     seen = []
 
@@ -206,10 +168,10 @@ def test_models_are_interchangeable_mid_thread(tmp_path):
         seen.extend(messages)
         yield {"type": "text", "text": "B here"}
 
-    events = collect(agent.run(tid, "second", sb, model_b))
+    events = collect(t.run("second", model_b))
     assert events[-1][0] == "message.completed"
     assert [m["role"] for m in seen] == ["system", "user", "assistant", "tool", "assistant", "user"]
-    assert db.get_messages(tid)[-1] == {"role": "assistant", "content": "B here"}
+    assert t.messages[-1] == {"role": "assistant", "content": "B here"}
 
 
 def test_assemble_stream_reads_reasoning_fields():
@@ -222,16 +184,6 @@ def test_assemble_stream_reads_reasoning_fields():
 
     assert collect(chat_completions.assemble_stream(stream())) == [
         {"type": "reasoning", "text": "Ollama, "}, {"type": "reasoning", "text": "vLLM"}, {"type": "text", "text": "hi"}]
-
-
-def test_reasoning_column_is_added_to_old_databases(tmp_path):
-    import sqlite3
-    old = sqlite3.connect(tmp_path / "old.db")
-    old.executescript("CREATE TABLE messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);")
-    old.close()
-    db.connect(tmp_path / "old.db")
-    assert "reasoning" in {r["name"] for r in db.conn.execute("PRAGMA table_info(messages)")}
-    db.connect(tmp_path / "old.db")  # and again: the guard makes it a no-op
 
 
 def test_assemble_stream_joins_tool_call_fragments():
@@ -264,6 +216,8 @@ def test_assemble_stream_joins_tool_call_fragments():
 
 
 CALL = {"id": "c1", "type": "function", "function": {"name": "execute_code", "arguments": '{"code": "1"}'}}
+
+
 HISTORY = [
     {"role": "system", "content": "sys"},
     {"role": "user", "content": "hi"},
@@ -341,14 +295,14 @@ def fake_anthropic(monkeypatch, *responses):
 
 
 def test_anthropic_tool_round_trip_replays_thinking(tmp_path, monkeypatch):
-    tid, sb = setup(tmp_path)
+    t = setup(tmp_path)
     thinking = {"type": "thinking", "thinking": "Run it to be sure.", "signature": "sig"}
     requests = fake_anthropic(
         monkeypatch,
         ("tool_use", [thinking, {"type": "tool_use", "id": "t1", "name": "execute_code", "input": {"code": "print(2)"}}]),
         ("end_turn", [{"type": "text", "text": "It's 2."}]),
     )
-    events = collect(agent.run(tid, "1+1?", sb, anthropic_messages.anthropic_messages("claude-opus-5-6")))
+    events = collect(t.run("1+1?", anthropic_messages.anthropic_messages("claude-opus-5-6")))
 
     assert [e for e, _ in events] == ["reasoning.delta", "tool.started", "tool.completed", "message.delta", "message.completed"]
     assert events[0][1] == {"text": "Run it to be sure."} and events[2][1]["stdout"] == "2\n"
@@ -357,10 +311,8 @@ def test_anthropic_tool_round_trip_replays_thinking(tmp_path, monkeypatch):
     assert first["tools"][0]["name"] == "execute_code" and "input_schema" in first["tools"][0]
     assert first["fallbacks"] == "default" and first["output_config"] == {"effort": "medium"}
     assert second["messages"][1]["content"][0] == thinking  # replayed verbatim
-    stored = db.get_messages(tid)[1]
-    assert "reasoning" not in stored and "created_at" not in stored  # what models see
-    ui = db.get_messages(tid, for_ui=True)[1]  # what the UI sees
-    assert ui["reasoning"] == "Run it to be sure." and ui["created_at"]
+    stored = t.messages[1]
+    assert "reasoning" not in stored and t.reasoning[1] == "Run it to be sure."  # saved beside it, never replayed
     assert stored["tool_calls"][0]["function"]["arguments"] == '{"code": "print(2)"}'
     assert "_replay" not in chat_completions.to_chat([stored])[0]  # still replays to OpenAI
 

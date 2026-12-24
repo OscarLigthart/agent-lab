@@ -4,8 +4,8 @@ import uvicorn
 
 
 def main() -> None:
-    # One worker only: the one-run-per-thread guard (server.running) lives in memory.
-    uvicorn.run("agent_lab.server:app", host="127.0.0.1", port=8000)
+    # One worker only: the one-run-per-thread guard (app.running) lives in memory.
+    uvicorn.run("agent_lab_server.app:app", host="127.0.0.1", port=8000)
 
 
 if __name__ == "__main__":

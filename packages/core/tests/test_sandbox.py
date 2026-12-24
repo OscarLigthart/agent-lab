@@ -1,7 +1,7 @@
 """Guest agent + host vsock client (anywhere), and the Firecracker backend (only where KVM works).
 
 Firecracker tests skip when it can't run here; CI sets REQUIRE_FIRECRACKER=1 so they fail instead.
-Run them on Linux with KVM: `make firecracker && FIRECRACKER_DIR=runtime/firecracker uv run pytest tests/test_sandbox.py`.
+Run them on Linux with KVM: `make firecracker && FIRECRACKER_DIR=runtime/firecracker uv run pytest packages/core/tests/test_sandbox.py`.
 """
 
 import asyncio

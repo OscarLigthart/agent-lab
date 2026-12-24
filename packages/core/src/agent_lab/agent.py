@@ -1,14 +1,14 @@
 """Agent loop: LLM call -> optional tool calls -> repeat until a final answer.
 
-Model-agnostic: the LLM is a parameter (see llm/__init__.py for the contract)."""
+Model-agnostic: the LLM is a parameter (see llm/__init__.py for the contract). Storage-agnostic: the
+caller passes the history in and gets every new message back through `save`."""
 
 import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
-from agent_lab import db
 from agent_lab.llm import LLM
 from agent_lab.sandbox import Sandbox
 
@@ -43,6 +43,9 @@ TOOLS = [{
 }]
 
 Event = tuple[str, dict]
+# save(message, reasoning): called with each message the run adds, in order. reasoning is the model's
+# thinking for an assistant message, for display only; keep it out of what goes back to a model.
+Save = Callable[[dict, str | None], None]
 
 
 def close_dangling_tool_calls(history: list[dict]) -> list[dict]:
@@ -81,11 +84,12 @@ def _parse_code(call: dict) -> str:
 
 
 async def run(
-    thread_id: str, user_text: str, sandbox: Sandbox, llm: LLM,
+    thread_id: str, history: list[dict], sandbox: Sandbox, llm: LLM, save: Save,
     max_turns: int = MAX_TURNS, max_tool_calls: int = MAX_TOOL_CALLS,
 ) -> AsyncIterator[Event]:
-    db.add_message(thread_id, {"role": "user", "content": user_text})
-    history = close_dangling_tool_calls(db.get_messages(thread_id))
+    """One answer to the conversation so far. history ends with the new user message, already stored
+    by the caller. thread_id picks the sandbox workspace."""
+    history = close_dangling_tool_calls(history)
     calls_left = max_tool_calls
 
     for _ in range(max_turns):
@@ -104,7 +108,7 @@ async def run(
                     tool_calls = chunk["tool_calls"]
         except asyncio.CancelledError:  # stopped (client disconnected): keep the text already shown
             if text:
-                db.add_message(thread_id, {"role": "assistant", "content": text}, reasoning or None)
+                save({"role": "assistant", "content": text}, reasoning or None)
             raise
 
         assistant = {"role": "assistant", "content": text or None}
@@ -112,7 +116,7 @@ async def run(
             assistant["tool_calls"] = tool_calls
         if replay:
             assistant["_replay"] = replay
-        db.add_message(thread_id, assistant, reasoning or None)  # own column: never replayed to a model
+        save(assistant, reasoning or None)
         history.append(assistant)
 
         if not tool_calls:
@@ -139,7 +143,7 @@ async def run(
                     result = {"error": f"sandbox failure: {e}"}
 
             tool_msg = {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)}
-            db.add_message(thread_id, tool_msg)
+            save(tool_msg, None)
             history.append(tool_msg)
             yield "tool.completed", {"call_id": call["id"], **result}
 

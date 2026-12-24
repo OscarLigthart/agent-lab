@@ -1,5 +1,6 @@
-"""HTTP API + SSE, and the built UI. Run: agent-lab (or uvicorn agent_lab.server:app)"""
+"""HTTP API + SSE, and the built UI. Run: agent-lab (or uvicorn agent_lab_server.app:app)"""
 
+import functools
 import json
 import logging
 import os
@@ -12,9 +13,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from agent_lab import agent, db
+from agent_lab import agent
 from agent_lab.llm import DEFAULT_MODEL, get_llm, list_models
 from agent_lab.sandbox import Sandbox, get_sandbox
+from agent_lab_server import db
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +132,10 @@ async def send_message(thread_id: str, body: NewMessage):
     async def stream():
         try:
             llm = get_llm(settings["model"], settings["thinking"])
-            runner = agent.run(thread_id, body.content, sandbox, llm, settings["max_turns"], settings["max_tool_calls"])
+            db.add_message(thread_id, {"role": "user", "content": body.content})
+            save = functools.partial(db.add_message, thread_id)  # save(message, reasoning)
+            runner = agent.run(thread_id, db.get_messages(thread_id), sandbox, llm, save,
+                               settings["max_turns"], settings["max_tool_calls"])
             async for event, data in runner:
                 yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
         except Exception as e:

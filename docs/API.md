@@ -1,6 +1,6 @@
 # HTTP API
 
-This is the FastAPI app in `src/agent_lab/server.py`, as built today (phase 1 + the dev profile). For how it fits
+This is the FastAPI app in `packages/server/src/agent_lab_server/app.py`, as built today (phase 1 + the dev profile). For how it fits
 together, see [ARCHITECTURE.md](ARCHITECTURE.md). For what's stored, see [DATA_MODEL.md](DATA_MODEL.md).
 
 FastAPI also serves interactive docs generated from the code:
@@ -192,7 +192,7 @@ It sends `Cache-Control: no-cache` and `X-Accel-Buffering: no`, so proxies pass 
 straight away.
 
 The browser's `EventSource` can't send a POST, so the UI reads the stream with `fetch()`
-(`src/agent_lab/ui/src/api.ts`).
+(`packages/server/src/agent_lab_server/ui/src/api.ts`).
 
 | Event | Data | Sent |
 |---|---|---|
@@ -225,11 +225,11 @@ event: message.completed  data: {}
 - A tool call that never got a result reads as `{"error": "interrupted"}`, both to the model on its
   next turn and in the UI.
 
-The events are typed in `src/agent_lab/ui/src/events.ts` (`AgentEvent`). Change both sides together.
+The events are typed in `packages/server/src/agent_lab_server/ui/src/events.ts` (`AgentEvent`). Change both sides together.
 
 ## Frontend routes
 
-FastAPI serves the built UI from `src/agent_lab/ui/dist` at `/`. API routes take precedence. The UI uses hash
+FastAPI serves the built UI from `packages/server/src/agent_lab_server/ui/dist` at `/`. API routes take precedence. The UI uses hash
 routes, which never reach the server:
 
 | Route | View |

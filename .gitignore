@@ -3,7 +3,7 @@
 __pycache__/
 .pytest_cache/
 node_modules/
-src/agent_lab/ui/dist/
+packages/server/src/agent_lab_server/ui/dist/
 # wheels from `make build`
 /dist/
 runtime/*
