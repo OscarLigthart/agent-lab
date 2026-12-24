@@ -23,8 +23,8 @@ and each conversation's code runs in its own Firecracker microVM.
 |---|---|---|
 | 1. Agent foundation ✅ | M1, M2 | Chat UI, streaming, and an agent loop that runs code locally |
 | 2. Model choice | M3 | Self-hosted LLMs next to OpenAI, with the model picked per thread in the UI |
-| 3. Execution environment | M4 | A Firecracker VM you boot by hand that runs Python over vsock |
-| 4. Integration | M5 | Each conversation gets its own VM, driven from the browser |
+| 3. Execution environment ✅ | M4 | A Firecracker VM you boot by hand that runs Python over vsock |
+| 4. Integration ✅ | M5 | Each conversation gets its own VM, driven from the browser |
 | 5. Optimization + hardening | M6, M7 | Snapshots, idle suspension, jailer, streamed output |
 | 6. Users | M8 | Login, sessions and per-user threads, replacing the dev profile |
 
@@ -395,14 +395,12 @@ prompt longer than its configured context length (the default is small).
   M6, nothing survives a restart.
 - Wire it in with `SANDBOX_BACKEND=firecracker`. The agent code doesn't change.
 
-**Progress (M4 and M5)**
+**Done (M4 and M5).** Built: `guest/agent.py` and `guest/init`, the rootfs and asset stages in the
+`Dockerfile`, `app/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the default: Firecracker where it
+can run, else local with a warning), `python -m app.sandbox` for the by-hand boot, `compose.kvm.yml`,
+and the `firecracker` CI job, which boots real VMs on a GitHub Linux runner and checks both **Done
+when**s. Development is on macOS, which can't run Firecracker, so that job is where VMs boot.
 
-- Built: `guest/agent.py` and `guest/init`, the rootfs and asset stages in the `Dockerfile`,
-  `app/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the new default: Firecracker where it can run,
-  else local with a warning), `python -m app.sandbox` for the by-hand boot, `compose.kvm.yml`, and the
-  `firecracker` CI job that boots real VMs on a GitHub Linux runner.
-- Left: a green run of that CI job. Development is on macOS, which can't run Firecracker, so the job
-  is the only place VMs have booted. Mark M4 and M5 ✅ once it passes.
 - Built differently from this plan, on purpose:
   - **Disks:** one shared read-only `rootfs.ext4`, plus a sparse per-thread `workspace.ext4` the guest
     formats and mounts at `/workspace`, instead of copying the rootfs per thread. Nothing is copied
@@ -415,6 +413,8 @@ prompt longer than its configured context length (the default is small).
   - **No install script:** the `firecracker-assets` Docker stage downloads the pinned binary and kernel
     (with checksums) and builds the rootfs; `make firecracker` extracts them.
   - The sandbox status routes and `sandbox.status` event moved to M6, where they show suspension.
+  - **Durability:** the guest agent runs `os.sync()` after each execution, because the host kills VMs
+    without a shutdown. The first CI run caught files lost across a VM restart without it.
 
 **Done when:** two threads run code at the same time in separate VMs. A file written in one is visible
 in later calls from the same thread and invisible to the other thread.

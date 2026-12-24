@@ -4,7 +4,7 @@ Chat with an LLM that can run Python in a sandbox. See [PLAN.md](PLAN.md) for th
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATA_MODEL.md](docs/DATA_MODEL.md) and [docs/API.md](docs/API.md)
 for how it works.
 
-**Status:** M1–M2 done, M3 partly, M4–M5 built (Firecracker). On Linux with `/dev/kvm`, each
+**Status:** M1–M2 and M4–M5 done, M3 partly. M6 (snapshots, idle suspension) is next. On Linux with `/dev/kvm`, each
 conversation's code runs in its own Firecracker microVM. Elsewhere, such as macOS, it falls back to
 the *local* backend: a plain subprocess with **no isolation**, so run it in Docker or only on a machine
 you don't mind the LLM touching. The settings menu shows which one you have.
