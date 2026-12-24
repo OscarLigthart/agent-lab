@@ -17,6 +17,8 @@ export interface Settings {
   model: string; // provider/model, e.g. "local/qwen3:8b"
   max_turns: number;
   max_tool_calls: number;
+  thinking: "off" | "low" | "medium" | "high"; // how hard the model thinks; Claude can't go below low
+  readonly sandbox?: "firecracker" | "local"; // set by the server at startup; ignored on save
 }
 
 export interface ToolCall {
@@ -25,10 +27,12 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
-export type Message =
+/** created_at and reasoning are added for the UI by GET /api/threads/{id}; models never see them. */
+export type Message = { created_at?: string } & (
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
-  | { role: "tool"; tool_call_id: string; content: string }; // content: JSON ToolResult
+  | { role: "assistant"; content: string | null; tool_calls?: ToolCall[]; reasoning?: string }
+  | { role: "tool"; tool_call_id: string; content: string } // content: JSON ToolResult
+);
 
 export interface ToolResult {
   stdout?: string;
@@ -42,6 +46,7 @@ export interface ToolResult {
 
 export type AgentEvent =
   | { event: "message.delta"; data: { text: string } }
+  | { event: "reasoning.delta"; data: { text: string } }
   | { event: "tool.started"; data: { call_id: string; code: string } }
   | { event: "tool.completed"; data: { call_id: string } & ToolResult }
   | { event: "message.completed"; data: Record<string, never> }

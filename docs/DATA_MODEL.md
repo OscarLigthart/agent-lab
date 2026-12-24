@@ -25,13 +25,14 @@ CREATE TABLE messages (
   id INTEGER PRIMARY KEY,      -- insertion order = conversation order
   thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
   data TEXT NOT NULL,          -- one OpenAI chat message, as JSON
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  reasoning TEXT               -- the model's thinking for an assistant message; UI only
 );
 CREATE INDEX messages_thread ON messages(thread_id, id);
 
 CREATE TABLE settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),  -- at most one row: app-wide settings
-  data TEXT NOT NULL           -- JSON: {"model", "max_turns", "max_tool_calls"}
+  data TEXT NOT NULL           -- JSON: {"model", "max_turns", "max_tool_calls", "thinking"}
 );
 ```
 
@@ -47,8 +48,9 @@ Connection settings, from `db.connect()`:
     leaves `updated_at` stale.
 - **`PRAGMA foreign_keys = ON`.** SQLite needs this on every connection for `ON DELETE CASCADE` to
   work.
-- **Schema creation:** `CREATE ... IF NOT EXISTS` runs at startup. There's no migration tool. Until
-  one is needed, delete `runtime/agent-lab.db` after a schema change.
+- **Schema creation:** `CREATE ... IF NOT EXISTS` runs at startup. There's no migration tool: a
+  column added later gets an `ALTER TABLE ... ADD COLUMN`, run when `PRAGMA table_info` shows it's
+  missing. So far that's `messages.reasoning`.
 
 ### Why messages are JSON blobs
 
@@ -96,6 +98,10 @@ provider:
   blocks (thinking, text, `tool_use`, `fallback`). Present on every assistant turn Claude wrote.
 - **`extra_content`** on a tool call: `{"google": {"thought_signature": "..."}}`, as Gemini's
   OpenAI-compatible endpoint returns it.
+
+**Reasoning** (the model's thinking, when it shares it) is stored in `messages.reasoning`, never in
+`data`, so it can't reach a model. `GET /api/threads/{id}` adds it to the message as `reasoning`,
+along with `created_at`; `db.get_messages()` leaves both out unless asked (`for_ui=True`).
 
 `function.arguments` is a **JSON-encoded string**, which is OpenAI's format. It's stored as the model
 produced it, even when it's invalid JSON.
@@ -169,15 +175,28 @@ row is shown as `{"error": "interrupted"}`, so the user and the model see the sa
 
 ## Sandbox filesystem
 
+Which tree is used depends on the backend chosen at startup (`SANDBOX_BACKEND`):
+
 ```
 runtime/
 ├── agent-lab.db
-└── local/
-    └── <thread_id>/        # cwd and $HOME for that thread's code
-        └── ...             # whatever the code writes; persists across calls
+├── sandboxes/              # Firecracker backend
+│   └── <thread_id>/
+│       ├── workspace.ext4  # the thread's disk, /workspace in the VM (cwd and $HOME); 1 GiB sparse
+│       ├── vm.json         # the Firecracker config the VM was started with
+│       ├── console.log     # the VM's serial console (kernel messages, boot errors)
+│       ├── v.sock          # vsock to the guest agent, while the VM runs
+│       └── pid             # the Firecracker process, while it runs
+├── local/                  # local backend
+│   └── <thread_id>/        # cwd and $HOME for that thread's code
+│       └── ...             # whatever the code writes; persists across calls
+└── firecracker/            # only after `make firecracker`: assets for running natively
 ```
 
-- Directories are created on the first `execute` and removed by `destroy`.
+- Directories are created on the first `execute` and removed by `destroy` (deleting the thread).
+- Firecracker workspaces survive a VM crash and an app restart: only the VM is replaced. To read one
+  from the host, mount it (`sudo mount -o loop workspace.ext4 /mnt`) while its VM isn't running.
+- Switching backends doesn't move files: each backend sees only its own tree.
 - Variables and imports do **not** persist. Every call is a new Python process.
 - In Docker, `runtime/` is bind-mounted from the host, and the files belong to uid 1000.
 

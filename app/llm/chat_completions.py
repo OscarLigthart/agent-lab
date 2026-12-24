@@ -34,6 +34,9 @@ async def assemble_stream(stream: AsyncIterable) -> AsyncIterator[dict]:
         if not chunk.choices:
             continue
         delta = chunk.choices[0].delta
+        # Not in OpenAI's schema: Ollama streams thinking as `reasoning`, vLLM and DeepSeek as `reasoning_content`.
+        if reasoning := getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None):
+            yield {"type": "reasoning", "text": reasoning}
         if delta.content:
             yield {"type": "text", "text": delta.content}
         for tc in delta.tool_calls or []:
@@ -50,8 +53,12 @@ async def assemble_stream(stream: AsyncIterable) -> AsyncIterator[dict]:
         yield {"type": "tool_calls", "tool_calls": [calls[i] for i in sorted(calls)]}
 
 
-def chat_completions(model: str, base_url: str | None = None, api_key: str | None = None, gemini: bool = False):
-    """base_url and api_key default to the SDK's OPENAI_BASE_URL and OPENAI_API_KEY."""
+def chat_completions(model: str, thinking: str = "medium", base_url: str | None = None, api_key: str | None = None,
+                     gemini: bool = False, off: str = "none"):
+    """base_url and api_key default to the SDK's OPENAI_BASE_URL and OPENAI_API_KEY. thinking goes out
+    as `reasoning_effort`, with "off" sent as `off`: Ollama and Gemini take "none".
+    ponytail: always sent, so a model without reasoning that rejects the field (gpt-4o) won't work."""
+    effort = off if thinking == "off" else thinking
 
     @functools.cache
     def client() -> AsyncOpenAI:  # created on first use, so a missing key becomes an SSE error
@@ -59,7 +66,7 @@ def chat_completions(model: str, base_url: str | None = None, api_key: str | Non
 
     async def llm(messages: list[dict], tools: list[dict]) -> AsyncIterator[dict]:
         stream = await client().chat.completions.create(
-            model=model, messages=to_chat(messages, gemini), tools=tools, stream=True
+            model=model, messages=to_chat(messages, gemini), tools=tools, stream=True, reasoning_effort=effort
         )
         async for chunk in assemble_stream(stream):
             yield chunk

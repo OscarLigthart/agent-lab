@@ -395,6 +395,27 @@ prompt longer than its configured context length (the default is small).
   M6, nothing survives a restart.
 - Wire it in with `SANDBOX_BACKEND=firecracker`. The agent code doesn't change.
 
+**Progress (M4 and M5)**
+
+- Built: `guest/agent.py` and `guest/init`, the rootfs and asset stages in the `Dockerfile`,
+  `app/sandbox/firecracker.py`, `SANDBOX_BACKEND=auto` (the new default: Firecracker where it can run,
+  else local with a warning), `python -m app.sandbox` for the by-hand boot, `compose.kvm.yml`, and the
+  `firecracker` CI job that boots real VMs on a GitHub Linux runner.
+- Left: a green run of that CI job. Development is on macOS, which can't run Firecracker, so the job
+  is the only place VMs have booted. Mark M4 and M5 ✅ once it passes.
+- Built differently from this plan, on purpose:
+  - **Disks:** one shared read-only `rootfs.ext4`, plus a sparse per-thread `workspace.ext4` the guest
+    formats and mounts at `/workspace`, instead of copying the rootfs per thread. Nothing is copied
+    at boot, and the workspace is the natural unit for M6 snapshots.
+  - **Workspaces survive** a VM crash and an app restart. Startup kills leftover VMs but keeps their
+    workspaces, instead of wiping them.
+  - **No API calls:** `firecracker --no-api --config-file vm.json`, so no HTTP-over-Unix-socket
+    client. M6 needs the API for snapshots and can switch to `--api-sock` then.
+  - **No systemd:** a shell init plus `tini`. It boots faster and has fewer moving parts.
+  - **No install script:** the `firecracker-assets` Docker stage downloads the pinned binary and kernel
+    (with checksums) and builds the rootfs; `make firecracker` extracts them.
+  - The sandbox status routes and `sandbox.status` event moved to M6, where they show suspension.
+
 **Done when:** two threads run code at the same time in separate VMs. A file written in one is visible
 in later calls from the same thread and invisible to the other thread.
 

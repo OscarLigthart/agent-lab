@@ -5,7 +5,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -45,11 +45,12 @@ class Settings(BaseModel):
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
     max_turns: Annotated[int, Field(ge=1, le=100)]
     max_tool_calls: Annotated[int, Field(ge=0, le=500)]
+    thinking: Literal["off", "low", "medium", "high"] = "medium"
 
 
 def current_settings() -> dict:
     """Env defaults, overridden by whatever was saved from the UI."""
-    defaults = {"model": DEFAULT_MODEL, "max_turns": agent.MAX_TURNS, "max_tool_calls": agent.MAX_TOOL_CALLS}
+    defaults = {"model": DEFAULT_MODEL, "max_turns": agent.MAX_TURNS, "max_tool_calls": agent.MAX_TOOL_CALLS, "thinking": "medium"}
     return {**defaults, **db.get_settings()}
 
 
@@ -76,17 +77,17 @@ async def models():
 
 @app.get("/api/settings")
 def get_settings():
-    return current_settings()
+    return {**current_settings(), "sandbox": sandbox.name}  # read-only: chosen at startup
 
 
 @app.put("/api/settings")
 def put_settings(body: Settings):
     try:
-        get_llm(body.model)  # rejects an unknown provider, or Google without a key
+        get_llm(body.model, body.thinking)  # rejects an unknown provider, or Google without a key
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
     db.save_settings(body.model_dump())
-    return body
+    return {**body.model_dump(), "sandbox": sandbox.name}
 
 
 @app.post("/api/threads", status_code=201)
@@ -101,7 +102,7 @@ def list_threads():
 
 @app.get("/api/threads/{thread_id}")
 def get_thread(thread_id: str):
-    return {**_thread_or_404(thread_id), "messages": db.get_messages(thread_id)}
+    return {**_thread_or_404(thread_id), "messages": db.get_messages(thread_id, for_ui=True)}
 
 
 @app.delete("/api/threads/{thread_id}", status_code=204)
@@ -126,7 +127,7 @@ async def send_message(thread_id: str, body: NewMessage):
 
     async def stream():
         try:
-            llm = get_llm(settings["model"])
+            llm = get_llm(settings["model"], settings["thinking"])
             runner = agent.run(thread_id, body.content, sandbox, llm, settings["max_turns"], settings["max_tool_calls"])
             async for event, data in runner:
                 yield f"event: {event}\ndata: {json.dumps(data)}\n\n"

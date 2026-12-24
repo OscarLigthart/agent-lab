@@ -74,16 +74,95 @@ main { display: flex; flex-direction: column; min-height: 0; }
 #chat.empty #composer { padding-bottom: 15vh; }
 
 .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.user { align-self: flex-end; max-width: 80%; background: var(--surface); border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
+.msg.user, .msg.assistant { max-width: 80%; background: var(--surface); border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
+.msg.user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 12%, var(--bg)); border-color: color-mix(in srgb, var(--accent) 25%, var(--bg)); }
+.msg.assistant { align-self: flex-start; white-space: normal; line-height: 1.5; }
+/* Markdown in the answer */
+.msg.assistant > :first-child { margin-top: 0; }
+.msg.assistant > :last-child { margin-bottom: 0; }
+.msg.assistant :is(p, ul, ol, pre, table, blockquote) { margin: 0 0 10px; }
+.msg.assistant :is(h1, h2, h3, h4) { margin: 14px 0 6px; font-size: 1em; font-weight: 650; }
+.msg.assistant h1 { font-size: 1.25em; }
+.msg.assistant h2 { font-size: 1.1em; }
+.msg.assistant :is(ul, ol) { padding-left: 22px; }
+.msg.assistant li + li { margin-top: 2px; }
+.msg.assistant code { font: 0.9em ui-monospace, monospace; padding: 1px 4px; border-radius: 4px; background: var(--bg); }
+.msg.assistant pre { padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; white-space: pre; }
+.msg.assistant pre code { padding: 0; background: none; }
+.msg.assistant a { color: var(--accent); }
+.msg.assistant blockquote { padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.msg.assistant table { border-collapse: collapse; display: block; overflow-x: auto; }
+.msg.assistant :is(th, td) { padding: 4px 10px; border: 1px solid var(--line); text-align: left; overflow-wrap: normal; }
+.msg.assistant hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .msg.error { color: var(--fail); }
 
-.tool { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.tool summary { display: flex; justify-content: space-between; padding: 6px 12px; background: var(--surface); cursor: pointer; font-family: ui-monospace, monospace; font-size: 13px; }
+/* Trace: the agent's working steps on a timeline, quieter than the answer until hovered.
+   Each step has an icon in a gutter, a short dash to it, and a line down to the next icon. */
+.trace { opacity: 0.7; }
+.trace .steps { display: flex; flex-direction: column; gap: 14px; }
+/* Thoughts and tool calls share one box that scrolls once it's taller than 250px. Its bottom padding
+   keeps room for the last row's line down to "Took". */
+.trace .scroll { display: flex; flex-direction: column; gap: 14px; }
+.trace.live .scroll { max-height: 250px; overflow-y: auto; padding-bottom: 14px; margin-bottom: -14px; }
+.trace .scroll:empty { display: none; }
+.step { --icon-y: 3px; position: relative; padding-left: 30px; min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted); }
+.step > .icon { position: absolute; left: 0; top: var(--icon-y); width: 12px; height: 12px; background: var(--muted); mask: var(--glyph) center / contain no-repeat; }
+.step::before { content: ""; position: absolute; left: 18px; top: calc(var(--icon-y) + 5.5px); width: 6px; height: 1px; background: var(--line); }
+/* The line runs from 5px under this icon to 5px over the next one. */
+.step:not(.step-end)::after { content: ""; position: absolute; left: 5.5px; top: calc(var(--icon-y) + 17px); bottom: -12px; width: 1px; background: var(--line); }
+.step-tool { --icon-y: 13px; }
+/* (glyph SVGs are masks, alpha only, so their black isn't a theme colour) */
+.step-start { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/></svg>"); }
+.step-think, .step-thought { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M9 18h6M10 22h4M15 14c.2-1 .7-1.7 1.5-2.5A6 6 0 1 0 7.5 11.5c.8.8 1.3 1.5 1.5 2.5'/></svg>"); }
+.step-tool { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z'/></svg>"); }
+.step-end { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M5 2h14M5 22h14M7 2v4.2a2 2 0 0 0 .6 1.4L12 12l4.4-4.4a2 2 0 0 0 .6-1.4V2M7 22v-4.2a2 2 0 0 1 .6-1.4L12 12l4.4 4.4a2 2 0 0 1 .6 1.4V22'/></svg>"); }
+/* The summary line appears once the steps are done; it opens and closes them. */
+.trace > summary { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; list-style: none; }
+.trace > summary::-webkit-details-marker { display: none; }
+.trace > summary::after { content: "›"; font-size: 16px; line-height: 1; transition: transform 0.15s; }
+.trace[open] > summary { display: none; } /* open, the timeline stands alone */
+.trace > summary:hover { color: var(--fg); }
+.trace.live > summary { display: none; }
+/* In a finished trace, hovering "Started" or "Took" highlights the row with an up chevron: click to close. */
+.trace:not(.live) :is(.step-start, .step-end) { cursor: pointer; border-radius: 6px; outline: none; }
+.trace:not(.live) :is(.step-start, .step-end):is(:hover, :focus-visible) { background: var(--surface); box-shadow: 0 0 0 5px var(--surface); color: var(--fg); }
+.trace:not(.live) :is(.step-start, .step-end):is(:hover, :focus-visible) > span:last-child::after { content: "›"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-90deg); font-size: 16px; line-height: 1; }
+.thought { font-size: 13px; color: var(--muted); }
+.thought .label { margin-bottom: 4px; font-weight: 600; color: var(--fg); }
+.thought.streaming .label { animation: pulse-text 1.6s ease-in-out infinite; }
+.thought .text { white-space: pre-wrap; overflow-wrap: anywhere; transition: color 0.15s; }
+/* A finished thought shows three lines (as one paragraph) and an ellipsis; click the text to open or close it. */
+.thought:not(.streaming):not(.open) .text { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.thought:not(.streaming) .text:hover { color: var(--fg); }
+/* While it streams, a thought is a five-line window on its newest text, faded at the top.
+   (mask colours are alpha only, never shown, so they aren't theme tokens) */
+.thought.streaming .text { max-height: 90px; overflow: hidden; }
+.thought.streaming .text.full { mask-image: linear-gradient(to bottom, transparent, #000 18px); }
+.thought.long .text { cursor: pointer; }
+@keyframes pulse-text { 50% { opacity: 0.45; } }
+
+/* Tool step: collapsed to one line; open it for the code and output */
+/* The card is tinted by its state: accent while it runs, then green or red. */
+.tool { --tint: var(--line); border-radius: 12px; overflow: hidden; color: var(--fg); background: color-mix(in srgb, var(--tint) 14%, var(--bg)); transition: background 0.2s; }
+.tool.running { --tint: var(--accent); }
+.tool.ok { --tint: var(--ok); }
+.tool.fail { --tint: var(--fail); }
+.tool summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; font-size: 13px; list-style: none; }
+.tool summary::-webkit-details-marker { display: none; }
+.tool summary::after { content: "›"; order: 2; flex: none; color: var(--muted); font-size: 18px; line-height: 1; transition: transform 0.15s; }
+.tool[open] summary::after { transform: rotate(90deg); }
+.tool summary:hover .title { color: var(--accent); }
+.tool .status { order: 1; flex: none; display: grid; place-items: center; width: 14px; height: 14px; font-size: 12px; font-weight: 700; }
+.tool.running .status::before { content: ""; width: 10px; height: 10px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+.tool.ok .status::before { content: "✓"; color: var(--ok); }
+.tool.fail .status::before { content: "✕"; color: var(--fail); }
+.tool .title { flex: none; font-weight: 600; }
+.tool .preview { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font: 12px ui-monospace, monospace; }
 .tool pre { margin: 0; padding: 8px 12px; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow-y: auto; }
-.tool .code { border-bottom: 1px solid var(--line); }
+.tool .code { border-bottom: 1px solid color-mix(in srgb, var(--tint) 30%, transparent); }
 .tool pre.stderr, .tool pre.error { color: var(--fail); }
 .tool .label { padding: 4px 12px 0; font-size: 12px; color: var(--muted); }
-.badge { font-size: 12px; }
+.badge { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .badge.running { color: var(--muted); }
 .badge.ok { color: var(--ok); }
 .badge.fail { color: var(--fail); }
@@ -113,10 +192,9 @@ main { display: flex; flex-direction: column; min-height: 0; }
 .thinking .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
 .thinking .dot:nth-child(2) { animation-delay: 0.15s; }
 .thinking .dot:nth-child(3) { animation-delay: 0.3s; margin-right: 4px; }
-.badge.running::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: spin 0.8s linear infinite; }
 @keyframes pulse { 0%, 80%, 100% { opacity: 0.25; transform: scale(0.8); } 40% { opacity: 1; transform: scale(1); } }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .thinking .dot, .badge.running::before { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .thinking .dot, .tool.running .status::before, .thought.streaming .label { animation-duration: 3s; } }
 .msg.note { color: var(--muted); font-size: 13px; }
 
 /* Settings menu: a popover above the composer; main.ts sets its right/bottom from the composer */
@@ -126,6 +204,8 @@ main { display: flex; flex-direction: column; min-height: 0; }
 #settings-form select, #settings-form input { width: 100%; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .limits { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .hint { margin: 0; font-size: 12px; color: var(--muted); }
+.sandbox-note { margin: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.sandbox-note.warn { color: var(--fail); }
 .settings-error { margin: 0; font-size: 12px; color: var(--fail); overflow-wrap: anywhere; }
 
 /* Profile page */

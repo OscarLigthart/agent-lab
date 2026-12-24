@@ -12,6 +12,8 @@ MAX_OUTPUT = 64 * 1024  # bytes per stream
 
 
 class LocalSandbox:
+    name = "local"
+
     def __init__(self, root: Path):
         self.root = root
 

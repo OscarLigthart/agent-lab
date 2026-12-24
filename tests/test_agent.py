@@ -13,6 +13,11 @@ from app.llm import anthropic_messages, chat_completions
 from app.sandbox.local import MAX_OUTPUT, LocalSandbox
 
 
+@pytest.fixture(autouse=True)
+def local_sandbox(monkeypatch):
+    monkeypatch.setenv("SANDBOX_BACKEND", "local")  # HTTP tests must not boot VMs where KVM works
+
+
 def fake_llm(*turns):
     """Each turn is either a string (final answer) or a list of (call_id, raw_arguments)."""
     turns = list(turns)
@@ -133,7 +138,7 @@ def test_close_dangling_tool_calls():
 def test_http_sse_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
     llm_ = fake_llm([("c1", json.dumps({"code": "print(1)"}))], "done")
-    monkeypatch.setattr(main, "get_llm", lambda model=None: llm_)
+    monkeypatch.setattr(main, "get_llm", lambda model=None, thinking=None: llm_)
     with TestClient(main.app) as client:
         assert client.get("/api/me").json()["auth"] == "dev"
         tid = client.post("/api/threads").json()["id"]
@@ -156,16 +161,18 @@ def test_settings_apply_to_the_next_run(tmp_path, monkeypatch):
         assert settings["model"] == llm.DEFAULT_MODEL and settings["max_turns"] == agent.MAX_TURNS
         assert client.put("/api/settings", json={**settings, "model": "gpt-5-mini"}).status_code == 400
         assert client.put("/api/settings", json={**settings, "max_turns": 0}).status_code == 422
-        new = {"model": "local/qwen3:8b", "max_turns": 1, "max_tool_calls": 3}
-        assert client.put("/api/settings", json=new).json() == new
-        assert client.get("/api/settings").json() == new
+        assert settings["thinking"] == "medium"
+        assert client.put("/api/settings", json={**settings, "thinking": "max"}).status_code == 422
+        new = {"model": "local/qwen3:8b", "max_turns": 1, "max_tool_calls": 3, "thinking": "off"}
+        assert client.put("/api/settings", json=new).json() == {**new, "sandbox": "local"}
+        assert client.get("/api/settings").json() == {**new, "sandbox": "local"}
 
         used = []
-        monkeypatch.setattr(main, "get_llm", lambda model=None: used.append(model) or fake_llm(
+        monkeypatch.setattr(main, "get_llm", lambda model, thinking: used.append((model, thinking)) or fake_llm(
             [("c1", json.dumps({"code": "print(1)"}))]))
         tid = client.post("/api/threads").json()["id"]
         body = client.post(f"/api/threads/{tid}/messages", json={"content": "go"}).text
-        assert used == ["local/qwen3:8b"] and "stopped after 1 turns" in body
+        assert used == [("local/qwen3:8b", "off")] and "stopped after 1 turns" in body
 
 
 def test_list_models(monkeypatch):
@@ -180,7 +187,7 @@ def test_list_models(monkeypatch):
 def test_title_is_first_line_truncated(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "RUNTIME_DIR", tmp_path)
     llm_ = fake_llm("ok")
-    monkeypatch.setattr(main, "get_llm", lambda model=None: llm_)
+    monkeypatch.setattr(main, "get_llm", lambda model=None, thinking=None: llm_)
     with TestClient(main.app) as client:
         tid = client.post("/api/threads").json()["id"]
         client.post(f"/api/threads/{tid}/messages", json={"content": "x" * 80 + "\nsecond line"})
@@ -203,6 +210,28 @@ def test_models_are_interchangeable_mid_thread(tmp_path):
     assert events[-1][0] == "message.completed"
     assert [m["role"] for m in seen] == ["system", "user", "assistant", "tool", "assistant", "user"]
     assert db.get_messages(tid)[-1] == {"role": "assistant", "content": "B here"}
+
+
+def test_assemble_stream_reads_reasoning_fields():
+    def chunk(**delta):
+        return NS(choices=[NS(delta=NS(**{"content": None, "tool_calls": None, **delta}))])
+
+    async def stream():
+        for c in (chunk(reasoning="Ollama, "), chunk(reasoning_content="vLLM"), chunk(content="hi")):
+            yield c
+
+    assert collect(chat_completions.assemble_stream(stream())) == [
+        {"type": "reasoning", "text": "Ollama, "}, {"type": "reasoning", "text": "vLLM"}, {"type": "text", "text": "hi"}]
+
+
+def test_reasoning_column_is_added_to_old_databases(tmp_path):
+    import sqlite3
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.executescript("CREATE TABLE messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);")
+    old.close()
+    db.connect(tmp_path / "old.db")
+    assert "reasoning" in {r["name"] for r in db.conn.execute("PRAGMA table_info(messages)")}
+    db.connect(tmp_path / "old.db")  # and again: the guard makes it a no-op
 
 
 def test_assemble_stream_joins_tool_call_fragments():
@@ -290,11 +319,12 @@ def fake_anthropic(monkeypatch, *responses):
         async def __aexit__(self, *exc):
             return False
 
-        @property
-        async def text_stream(self):
+        async def __aiter__(self):
             for b in self.message.content:
                 if b.type == "text":
-                    yield b.text
+                    yield NS(type="content_block_delta", delta=NS(type="text_delta", text=b.text))
+                elif b.type == "thinking":
+                    yield NS(type="content_block_delta", delta=NS(type="thinking_delta", thinking=b.thinking))
 
         async def get_final_message(self):
             return self.message
@@ -312,7 +342,7 @@ def fake_anthropic(monkeypatch, *responses):
 
 def test_anthropic_tool_round_trip_replays_thinking(tmp_path, monkeypatch):
     tid, sb = setup(tmp_path)
-    thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
+    thinking = {"type": "thinking", "thinking": "Run it to be sure.", "signature": "sig"}
     requests = fake_anthropic(
         monkeypatch,
         ("tool_use", [thinking, {"type": "tool_use", "id": "t1", "name": "execute_code", "input": {"code": "print(2)"}}]),
@@ -320,13 +350,17 @@ def test_anthropic_tool_round_trip_replays_thinking(tmp_path, monkeypatch):
     )
     events = collect(agent.run(tid, "1+1?", sb, anthropic_messages.anthropic_messages("claude-opus-5-6")))
 
-    assert [e for e, _ in events] == ["tool.started", "tool.completed", "message.delta", "message.completed"]
-    assert events[1][1]["stdout"] == "2\n"
+    assert [e for e, _ in events] == ["reasoning.delta", "tool.started", "tool.completed", "message.delta", "message.completed"]
+    assert events[0][1] == {"text": "Run it to be sure."} and events[2][1]["stdout"] == "2\n"
     first, second = requests
+    assert first["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert first["tools"][0]["name"] == "execute_code" and "input_schema" in first["tools"][0]
     assert first["fallbacks"] == "default" and first["output_config"] == {"effort": "medium"}
     assert second["messages"][1]["content"][0] == thinking  # replayed verbatim
     stored = db.get_messages(tid)[1]
+    assert "reasoning" not in stored and "created_at" not in stored  # what models see
+    ui = db.get_messages(tid, for_ui=True)[1]  # what the UI sees
+    assert ui["reasoning"] == "Run it to be sure." and ui["created_at"]
     assert stored["tool_calls"][0]["function"]["arguments"] == '{"code": "print(2)"}'
     assert "_replay" not in chat_completions.to_chat([stored])[0]  # still replays to OpenAI
 
@@ -335,6 +369,28 @@ def test_anthropic_refusal_raises(monkeypatch):
     fake_anthropic(monkeypatch, ("refusal", []))
     with pytest.raises(RuntimeError, match="declined"):
         collect(anthropic_messages.anthropic_messages("claude-opus-5-6")([{"role": "user", "content": "x"}], []))
+
+
+def test_thinking_setting_maps_to_each_api(monkeypatch):
+    sent = []
+
+    async def create(**kwargs):
+        sent.append(kwargs["reasoning_effort"])
+        return None  # the stream; assemble_stream is faked below
+
+    async def no_chunks():
+        return
+        yield
+
+    monkeypatch.setattr(chat_completions, "AsyncOpenAI", lambda **_: NS(chat=NS(completions=NS(create=create))))
+    monkeypatch.setattr(chat_completions, "assemble_stream", lambda stream: no_chunks())
+    for thinking, off in [("off", "none"), ("off", "minimal"), ("high", "none")]:
+        collect(chat_completions.chat_completions("m", thinking, off=off)([], []))
+    assert sent == ["none", "minimal", "high"]
+
+    requests = fake_anthropic(monkeypatch, ("end_turn", []))
+    collect(anthropic_messages.anthropic_messages("claude-opus-5-6", "off")([{"role": "user", "content": "x"}], []))
+    assert requests[0]["output_config"] == {"effort": "low"}  # Claude's thinking can't be turned off
 
 
 def test_get_llm_resolves_provider_prefixes(monkeypatch):
